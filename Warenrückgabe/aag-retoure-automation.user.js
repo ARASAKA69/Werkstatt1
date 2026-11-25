@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AAG Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0-rc.1
+// @version      1.0.0-rc.2
 // @description  Sucht AAG Retouren, nimmt nur die neueste Lieferung und schreibt sie ins Blatt KNOLL / AAG
 // @author       ARASAKA
 // @match        https://portal.allianceautomotive.de/*
@@ -22,7 +22,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0 RC1';
+    var BOT_VERSION = '1.0 RC2';
     var WORKER_KEY = 'aag_retoure_worker';
     var SHEET_URL_KEY = 'aag_retoure_sheet_url';
     var GRUND = 'Falscher Artikel';
@@ -58,6 +58,8 @@
     var grundAt = 0;
     var grundTries = 0;
     var cartHold = false;
+    var inFlight = [];
+    var reqDoneSeq = 0;
 
     patchTraffic();
     hookHistory();
@@ -583,12 +585,41 @@
         return rows;
     }
 
+    function trackRequestStart() {
+        var token = { at: Date.now() };
+        inFlight.push(token);
+        return function () {
+            var idx = inFlight.indexOf(token);
+            if (idx !== -1) inFlight.splice(idx, 1);
+            reqDoneSeq += 1;
+        };
+    }
+
+    function activeRequestCount() {
+        var now = Date.now();
+        inFlight = inFlight.filter(function (item) { return now - item.at < 35000; });
+        return inFlight.length;
+    }
+
+    function hasSpinner(scope) {
+        var root = scope && scope.querySelectorAll ? scope : document;
+        var nodes = root.querySelectorAll('mat-progress-spinner, mat-spinner, .mat-mdc-progress-spinner, mat-progress-bar, .mat-mdc-progress-bar, [role="progressbar"], .spinner, .loading-spinner, .spinner-border, .spinner-grow');
+        var i;
+        for (i = 0; i < nodes.length; i++) {
+            var el = nodes[i];
+            if (el.closest && el.closest('#aag-retoure-hud')) continue;
+            if (isVisible(el)) return true;
+        }
+        return false;
+    }
+
     function returnButtonOnRow(row) {
         if (!row) return null;
         var inside = row.querySelectorAll('button, a, [role="button"]');
         var i;
         for (i = 0; i < inside.length; i++) {
             if (inside[i].closest && inside[i].closest('#aag-retoure-hud')) continue;
+            if (!isVisible(inside[i])) continue;
             if (buttonText(inside[i]).indexOf('zurueckgeben') !== -1) return inside[i];
         }
         var rect = row.getBoundingClientRect();
@@ -601,6 +632,7 @@
         for (i = 0; i < all.length; i++) {
             var button = all[i];
             if (button.closest && button.closest('#aag-retoure-hud')) continue;
+            if (!isVisible(button)) continue;
             if (buttonText(button).indexOf('zurueckgeben') === -1) continue;
             var br = button.getBoundingClientRect();
             if (!br.height) continue;
@@ -611,6 +643,41 @@
             }
         }
         return best;
+    }
+
+    function cardContentLoaded(header) {
+        if (!header) return false;
+        var buttons = document.querySelectorAll('button, a, [role="button"]');
+        var i;
+        for (i = 0; i < buttons.length; i++) {
+            var btn = buttons[i];
+            if (btn.closest && btn.closest('#aag-retoure-hud')) continue;
+            if (!isVisible(btn)) continue;
+            if (buttonText(btn).indexOf('zurueckgeben') === -1) continue;
+            if (headerOwns(header, btn)) return true;
+        }
+        var ths = document.querySelectorAll('th, [role="columnheader"], mat-header-cell');
+        for (i = 0; i < ths.length; i++) {
+            var th = ths[i];
+            if (!isVisible(th)) continue;
+            if (/artikelnummer|rueckgabefaehige/.test(fold(th.innerText || '')) && headerOwns(header, th)) return true;
+        }
+        return false;
+    }
+
+    function cardIsExpanded(header) {
+        if (!header) return false;
+        if (header.getAttribute && header.getAttribute('aria-expanded') === 'true') return true;
+        var root = branchOf(header);
+        if (root.getAttribute && root.getAttribute('aria-expanded') === 'true') return true;
+        var buttons = root.querySelectorAll('button, [role="button"]');
+        var i;
+        for (i = 0; i < buttons.length; i++) {
+            if (buttonText(buttons[i]).indexOf('zurueckgeben') !== -1) continue;
+            if (buttons[i].getAttribute('aria-expanded') === 'true') return true;
+            if (buttons[i].getAttribute('aria-expanded') === 'false') return false;
+        }
+        return false;
     }
 
     function returnButtonsNear(card, article) {
@@ -631,7 +698,10 @@
     }
 
     function expandHeader(header) {
+        if (!header) return;
+        if (header.getAttribute && header.getAttribute('aria-expanded') === 'true') return;
         var root = branchOf(header);
+        if (root.getAttribute && root.getAttribute('aria-expanded') === 'true') return;
         var buttons = root.querySelectorAll('button, [role="button"]');
         for (var i = 0; i < buttons.length; i++) {
             var button = buttons[i];
@@ -796,12 +866,28 @@
             };
             var originalSend = xhrProto.send;
             xhrProto.send = function () {
+                var done = trackRequestStart();
+                var finished = false;
+                function finish() {
+                    if (finished) return;
+                    finished = true;
+                    done();
+                }
                 this.addEventListener('load', function () {
                     try {
                         if (!this.responseType || this.responseType === 'text') harvestText(this.responseText);
                     } catch (e) {}
                 });
-                return originalSend.apply(this, arguments);
+                this.addEventListener('loadend', finish);
+                this.addEventListener('error', finish);
+                this.addEventListener('abort', finish);
+                this.addEventListener('timeout', finish);
+                try {
+                    return originalSend.apply(this, arguments);
+                } catch (e) {
+                    finish();
+                    throw e;
+                }
             };
             xhrProto.__aagRetourePatched = true;
         }
@@ -813,10 +899,26 @@
                     var headers = new Headers((init && init.headers) || (arguments[0] && arguments[0].headers) || {});
                     captureBearer(headers.get('authorization'));
                 } catch (e) {}
-                return originalFetch.apply(this, arguments).then(function (response) {
-                    try { response.clone().text().then(harvestText).catch(function () {}); } catch (e) {}
-                    return response;
-                });
+                var done = trackRequestStart();
+                var finished = false;
+                function finish() {
+                    if (finished) return;
+                    finished = true;
+                    done();
+                }
+                try {
+                    return originalFetch.apply(this, arguments).then(function (response) {
+                        finish();
+                        try { response.clone().text().then(harvestText).catch(function () {}); } catch (e) {}
+                        return response;
+                    }, function (err) {
+                        finish();
+                        throw err;
+                    });
+                } catch (e) {
+                    finish();
+                    throw e;
+                }
             };
             wrapped.__aagRetoureFetch = true;
             pageWin.fetch = wrapped;
@@ -1616,12 +1718,52 @@
         if (!buttons.length) {
             var header = current();
             try { header.scrollIntoView({ block: 'center' }); } catch (e) {}
+            var seqBefore = reqDoneSeq;
             expandHeader(header);
-            var appeared = await waitFor(function () {
-                return returnButtonsNear(current(), article).length ? true : null;
-            }, 3500);
-            if (!appeared) return 'miss';
+            var start = Date.now();
+            var maxMs = 30000;
+            var sawLoading = false;
+            var retriedExpand = false;
+            var notifiedSlow = false;
+            var loadedSince = 0;
+            var idleSince = 0;
+            while (Date.now() - start < maxMs) {
+                if (abortMission) return 'abort';
+                var cur = current();
+                buttons = returnButtonsNear(cur, article);
+                if (buttons.length) break;
+                var loading = hasSpinner() || activeRequestCount() > 0;
+                if (loading) {
+                    sawLoading = true;
+                    loadedSince = 0;
+                    idleSince = 0;
+                    if (!notifiedSlow && Date.now() - start >= 1800) {
+                        notifiedSlow = true;
+                        setStatus('Lade ' + (ls || 'Lieferung') + ' (AAG lädt noch)...', 'active');
+                    }
+                } else {
+                    var contentReady = cardContentLoaded(cur);
+                    if (contentReady) {
+                        if (!loadedSince) loadedSince = Date.now();
+                        if (Date.now() - loadedSince >= 800) break;
+                    } else {
+                        loadedSince = 0;
+                        if (!sawLoading && !retriedExpand && Date.now() - start >= 2200 && !cardIsExpanded(cur)) {
+                            retriedExpand = true;
+                            expandHeader(cur);
+                        } else if (sawLoading || reqDoneSeq > seqBefore) {
+                            if (!idleSince) idleSince = Date.now();
+                            if (Date.now() - idleSince >= 2500) break;
+                        } else if (Date.now() - start >= 8000) {
+                            break;
+                        }
+                    }
+                }
+                await sleep(180);
+            }
+            if (abortMission) return 'abort';
             buttons = returnButtonsNear(current(), article);
+            if (!buttons.length) return 'miss';
         }
         var addButton = null;
         var line = null;
@@ -1657,7 +1799,7 @@
             if (cartBadge() > before) return 'added';
             if (!isAddButton(addButton)) return 'flipped';
             return null;
-        }, 4000);
+        }, 12000);
         if (cartBadge() < before) {
             forceClick(addButton);
             return 'fail';
@@ -1666,10 +1808,65 @@
         return { ok: true, name: info.name || '', ls: info.ls || '', date: info.date || '' };
     }
 
+    async function waitForSearchResults(code, beforeSig, beforeSeq, allowOption) {
+        var start = Date.now();
+        var maxMs = 30000;
+        var sawBusy = false;
+        var notifiedSlow = false;
+        var emptySince = 0;
+        var sameSigSince = 0;
+        while (Date.now() - start < maxMs) {
+            if (abortMission) return null;
+            var option = findArticleOption(code);
+            if (option) {
+                if (allowOption) return { option: option };
+                forceClick(option.closest('mat-option, [role="option"], li, a, button') || option);
+                await sleep(180);
+                continue;
+            }
+            var loading = hasSpinner() || activeRequestCount() > 0;
+            if (loading) {
+                sawBusy = true;
+                emptySince = 0;
+                sameSigSince = 0;
+                if (!notifiedSlow && Date.now() - start >= 2200) {
+                    notifiedSlow = true;
+                    setStatus('Suche ' + code + ' (AAG lädt noch)...', 'active');
+                }
+                await sleep(180);
+                continue;
+            }
+            var reqDone = reqDoneSeq > beforeSeq;
+            var elapsed = Date.now() - start;
+            var cards = deliveryCards();
+            var sig = cards.map(lsOf).join('|');
+            if (sig) {
+                emptySince = 0;
+                if (sig !== beforeSig) return cards;
+                if (sawBusy || reqDone) {
+                    if (!sameSigSince) sameSigSince = Date.now();
+                    if (Date.now() - sameSigSince >= 450) return cards;
+                } else if (elapsed >= 6000) {
+                    return cards;
+                }
+            } else {
+                sameSigSince = 0;
+                if (sawBusy || reqDone) {
+                    if (!emptySince) emptySince = Date.now();
+                    if (Date.now() - emptySince >= 1200) return [];
+                } else if (elapsed >= 10000) {
+                    return [];
+                }
+            }
+            await sleep(180);
+        }
+        return deliveryCards();
+    }
+
     async function runSearchAdd(code, eanFailed) {
         if (abortMission) return;
         setStatus('Suche ' + code + '...', 'active');
-        var ready = await waitFor(function () { return formInputs()[0] || null; }, 8000);
+        var ready = await waitFor(function () { return formInputs()[0] || null; }, 15000);
         if (!ready) {
             setStatus('Suchfeld Artikelnummer nicht gefunden.', 'error');
             return;
@@ -1690,43 +1887,20 @@
         }
         if (findArticleOption(code)) await chooseArticleOption(code, 1200);
         var beforeSig = deliveryCards().map(lsOf).join('|');
-        var sawSpinner = false;
+        var beforeSeq = reqDoneSeq;
         suchen.click();
-        var result = await waitFor(function () {
-            var option = findArticleOption(code);
-            if (option) return { option: option };
-            var spinning = !!document.querySelector('mat-progress-spinner, mat-spinner, .mat-mdc-progress-spinner');
-            if (spinning) sawSpinner = true;
-            if (spinning) return null;
-            var cards = deliveryCards();
-            var sig = cards.map(lsOf).join('|');
-            if (!sig) return null;
-            if (sig !== beforeSig || sawSpinner) return cards;
-            return null;
-        }, 8000);
+        var result = await waitForSearchResults(code, beforeSig, beforeSeq, true);
+        if (abortMission) return;
         if (result && result.option) {
             var optionHost = result.option.closest('mat-option, [role="option"], li, a, button') || result.option;
             forceClick(optionHost);
             await sleep(280);
             suchen = findButton(/suchen$/, /rueckgaben/);
-            if (suchen) suchen.click();
             beforeSig = deliveryCards().map(lsOf).join('|');
-            sawSpinner = false;
-            result = await waitFor(function () {
-                var still = findArticleOption(code);
-                if (still) {
-                    forceClick(still.closest('mat-option, [role="option"], li, a, button') || still);
-                    return null;
-                }
-                var spinning = !!document.querySelector('mat-progress-spinner, mat-spinner, .mat-mdc-progress-spinner');
-                if (spinning) sawSpinner = true;
-                if (spinning) return null;
-                var cards = deliveryCards();
-                var sig = cards.map(lsOf).join('|');
-                if (!sig) return null;
-                if (sig !== beforeSig || sawSpinner) return cards;
-                return null;
-            }, 8000);
+            beforeSeq = reqDoneSeq;
+            if (suchen) suchen.click();
+            result = await waitForSearchResults(code, beforeSig, beforeSeq, false);
+            if (abortMission) return;
         }
         focusScan();
         var cards = (result && result.option) ? deliveryCards() : (result || deliveryCards());
@@ -1743,6 +1917,7 @@
         if (abortMission) return;
         setStatus('Nur ' + (lsOf(card) || 'die neueste Lieferung') + ' vom ' + (dateOf(card) || '?') + '.', 'active');
         var found = await addFromCard(card, code, true);
+        if (abortMission || found === 'abort') return;
         if (found === 'already') {
             if (lastEan) rememberEan(lastEan, code);
             setStatus(code + ' liegt in der neuesten Lieferung schon im Warenkorb.', 'warn');
@@ -1980,7 +2155,7 @@
                 if (!count) return null;
                 setStatus(GRUND + ' auf ' + count + (count === 1 ? ' Position...' : ' Positionen...'), 'active');
                 return true;
-            }, 5000);
+            }, 15000);
             if (!cartHasItems()) {
                 setStatus('Warenkorb ist leer.', 'error');
                 return;
@@ -2053,7 +2228,7 @@
             }
             sessionStorage.removeItem(FINISH_KEY);
             setStatus('Setze ' + GRUND + '...', 'active');
-            await waitFor(function () { return cartHasItems() ? true : null; }, 8000);
+            await waitFor(function () { return cartHasItems() ? true : null; }, 15000);
             if (!cartHasItems()) {
                 setStatus('Warenkorb ist leer.', 'error');
                 return;
