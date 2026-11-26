@@ -434,12 +434,15 @@ var ALFAH_LINK_COL = 13;
 var ALFAH_SEARCH_COL = 14;
 var ALFAH_PREP_COL = 15;
 var ALFAH_DELIVER_COL = 16;
+var ALFAH_SORTED_COL = 15;
+var ALFAH_PALLET_COL = 16;
 var ALFAH_MAILAT_COL = 17;
 var ALFAH_ASK_COL = 18;
 var ALFAH_TEXT_COL = 19;
 var ALFAH_LAST_COL = 19;
 var ALFAH_FONT = 8;
 var ALFAH_WIDTHS = [60, 62, 64, 74, 100, 84, 68, 58, 38, 48, 80, 70, 36, 40, 48, 44, 78, 78, 320];
+var ALFAH_PALLETS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P18", "P19", "P20"];
 var ALFAH_MAIL_KEY = "alfah_mail_primed_v3";
 var ALFAH_BOX_KEY = "alfah_mail_box";
 var ALFAH_CURSOR_KEY = "alfah_mail_cursor";
@@ -458,22 +461,47 @@ function onOpen() {
       .addItem("Nachfrage gesendet (markierte Zeilen)", "alfahMarkNachfrage")
       .addItem("Mails jetzt lesen", "alfahScanMail")
       .addItem("Mail-Scan alle 30 Minuten", "installAlfahMailScan")
+      .addItem("Abgelehnt-Spalten aktualisieren", "alfahFitRejectMenu")
       .addItem("OEM_Teile abgleichen", "alfahSyncOemTeileMenu")
       .addToUi();
   } catch (err) {}
   try { alfahSheet_(); } catch (err2) {}
-  try { wmSheet_(); } catch (err3) {}
+  try { alfahRejectSheet_(); } catch (err3) {}
+  try { wmSheet_(); } catch (err4) {}
 }
 
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
     var sheet = e.range.getSheet();
-    if (sheet.getSheetId() !== ALFAH_GID) return;
+    var sid = sheet.getSheetId();
     var first = e.range.getColumn();
     var lastCol = first + e.range.getNumColumns() - 1;
-    if (lastCol < ALFAH_STATUS_COL || first > ALFAH_ASK_COL) return;
-    alfahPaintChase_(sheet);
+    if (sid === ALFAH_GID) {
+      if (lastCol < ALFAH_STATUS_COL || first > ALFAH_ASK_COL) return;
+      alfahPaintChase_(sheet);
+      return;
+    }
+    if (sid === ALFAH_REJECT_GID || sheet.getName() === ALFAH_REJECT_TAB) {
+      if (first <= ALFAH_PALLET_COL && lastCol >= ALFAH_PALLET_COL) {
+        var rStart = Math.max(e.range.getRow(), 3);
+        var rEnd = e.range.getRow() + e.range.getNumRows() - 1;
+        if (rEnd < rStart) return;
+        var count = rEnd - rStart + 1;
+        var pals = sheet.getRange(rStart, ALFAH_PALLET_COL, count, 1).getDisplayValues();
+        var sortRange = sheet.getRange(rStart, ALFAH_SORTED_COL, count, 1);
+        var sorts = sortRange.getValues();
+        var changed = false;
+        var i;
+        for (i = 0; i < count; i++) {
+          if (String(pals[i][0] || "").trim() && sorts[i][0] !== true) {
+            sorts[i][0] = true;
+            changed = true;
+          }
+        }
+        if (changed) sortRange.setValues(sorts);
+      }
+    }
   } catch (err) {}
 }
 
@@ -853,6 +881,7 @@ function alfahReadMessage_(msg, threadId, data, index) {
   var from = "";
   var to = "";
   try { subject = msg.getSubject() || ""; } catch (e1) {}
+  if (/oem_teile\s+abgleich/i.test(subject)) return;
   try { when = msg.getDate() ? msg.getDate().getTime() : 0; } catch (e2) {}
   try { from = String(msg.getFrom() || "").toLowerCase(); } catch (e3) {}
   try { to = (String(msg.getTo() || "") + "," + String(msg.getCc() || "")).toLowerCase(); } catch (e4) {}
@@ -868,6 +897,7 @@ function alfahReadMessage_(msg, threadId, data, index) {
   }
   var body = "";
   try { body = alfahMessageText_(msg); } catch (e5) {}
+  if (/oem_teile\s+abgleich/i.test(body)) return;
   var cut = alfahCutQuote_(body);
   var fresh = alfahFlat_(cut);
   if (!ids.length) ids = alfahIdsIn_(fresh);
@@ -917,7 +947,7 @@ function alfahCollectMail_(openIds, started) {
   var props = PropertiesService.getScriptProperties();
   var primed = props.getProperty(ALFAH_MAIL_KEY) === "1";
   var data = { recs: {}, covered: {}, done: {}, ours: alfahOurAddresses_(), complete: true };
-  var query = primed ? "subject:RETOURE newer_than:21d" : "subject:RETOURE newer_than:150d";
+  var query = primed ? 'subject:RETOURE -subject:"OEM_Teile Abgleich" newer_than:21d' : 'subject:RETOURE -subject:"OEM_Teile Abgleich" newer_than:150d';
   alfahReadThreads_(alfahMailThreads_(query, 400), data);
   var need = [];
   var i;
@@ -937,7 +967,7 @@ function alfahCollectMail_(openIds, started) {
       break;
     }
     var chunk = order.slice(b, b + 10);
-    var q = "(" + chunk.map(function(id) { return '"' + id + '"'; }).join(" OR ") + ") newer_than:180d";
+    var q = "(" + chunk.map(function(id) { return '"' + id + '"'; }).join(" OR ") + ') -subject:"OEM_Teile Abgleich" newer_than:180d';
     alfahReadThreads_(alfahMailThreads_(q, 80), data);
     var c;
     for (c = 0; c < chunk.length; c++) data.covered[chunk[c]] = true;
@@ -1224,6 +1254,14 @@ function alfahScanMail() {
     props.setProperty(ALFAH_MAIL_KEY, "1");
     props.setProperty("alfah_mail_last_scan_ms", String(Date.now()));
     var moved = alfahMoveRejected_(sheet);
+    if (!moved.moved) {
+      try {
+        var rej = alfahFindSide_(sheet.getParent(), ALFAH_REJECT_GID, ALFAH_REJECT_TAB);
+        if (rej && (String(rej.getRange(2, ALFAH_SORTED_COL).getValue() || "") !== "Aussortiert" || String(rej.getRange(2, ALFAH_PALLET_COL).getValue() || "") !== "Palette")) {
+          alfahFitRejectCols_(rej);
+        }
+      } catch (errRej) {}
+    }
     var delivered = alfahMoveDelivered_(sheet);
     var due = alfahPaintChase_(sheet);
     var oem = null;
@@ -1234,19 +1272,112 @@ function alfahScanMail() {
   }
 }
 
-function alfahSideTab_(ss, gid, name) {
+function alfahFindSide_(ss, gid, name) {
   var sheets = ss.getSheets();
   var i;
   for (i = 0; i < sheets.length; i++) {
     if (sheets[i].getSheetId() === gid) return sheets[i];
   }
-  var named = ss.getSheetByName(name);
-  if (named) return named;
+  return ss.getSheetByName(name);
+}
+
+function alfahSideTab_(ss, gid, name) {
+  var found = alfahFindSide_(ss, gid, name);
+  if (found) return found;
   return ss.insertSheet(name);
 }
 
+function alfahRejectRules_() {
+  return {
+    check: SpreadsheetApp.newDataValidation().requireCheckbox().build(),
+    pallet: SpreadsheetApp.newDataValidation().requireValueInList(ALFAH_PALLETS, true).setAllowInvalid(true).build()
+  };
+}
+
+function alfahPutRejectCols_(sheet, rowNumber) {
+  var rules = alfahRejectRules_();
+  var sortCell = sheet.getRange(rowNumber, ALFAH_SORTED_COL);
+  var palCell = sheet.getRange(rowNumber, ALFAH_PALLET_COL);
+  sortCell.clearDataValidations();
+  palCell.clearDataValidations();
+  sortCell.setValue(false);
+  sortCell.setDataValidation(rules.check);
+  sortCell.setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontSize(ALFAH_FONT);
+  palCell.setNumberFormat("@");
+  palCell.setValue("");
+  palCell.setDataValidation(rules.pallet);
+  palCell.setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontFamily("Arial").setFontSize(ALFAH_FONT).setFontWeight("bold");
+}
+
+function alfahFitRejectCols_(sheet) {
+  alfahEnsureCols_(sheet);
+  var head = sheet.getRange(2, ALFAH_SORTED_COL, 1, 2);
+  head.setValues([["Aussortiert", "Palette"]]);
+  head.setBackground(ALFAH_REJECT_RED).setFontColor("#ffffff").setFontWeight("bold").setFontSize(ALFAH_FONT).setFontFamily("Arial").setHorizontalAlignment("center").setVerticalAlignment("middle").setWrap(true);
+  sheet.setColumnWidth(ALFAH_SORTED_COL, 56);
+  sheet.setColumnWidth(ALFAH_PALLET_COL, 64);
+  if (!String(sheet.getRange(2, ALFAH_LAST_COL).getValue() || "")) {
+    var extraHead = sheet.getRange(2, ALFAH_MAILAT_COL, 1, 3);
+    extraHead.setValues([["Letzte Mail", "Nachfrage", "Mail-Text"]]);
+    extraHead.setBackground(ALFAH_REJECT_RED).setFontColor("#ffffff").setFontWeight("bold").setFontSize(ALFAH_FONT).setFontFamily("Arial").setHorizontalAlignment("center").setVerticalAlignment("middle").setWrap(true);
+    var w;
+    for (w = ALFAH_MAILAT_COL; w <= ALFAH_LAST_COL; w++) sheet.setColumnWidth(w, ALFAH_WIDTHS[w - 1]);
+  }
+  var last = sheet.getLastRow();
+  if (last < 3) return;
+  var rows = last - 2;
+  var keys = sheet.getRange(3, 1, rows, 3).getValues();
+  var pairRange = sheet.getRange(3, ALFAH_SORTED_COL, rows, 2);
+  var vals = pairRange.getValues();
+  var disp = pairRange.getDisplayValues();
+  var i;
+  for (i = 0; i < rows; i++) {
+    if (!alfahRowHasPart_(keys[i])) {
+      vals[i][0] = "";
+      vals[i][1] = "";
+      continue;
+    }
+    vals[i][0] = vals[i][0] === true || String(disp[i][0] || "").trim().toUpperCase() === "TRUE";
+    var rawPal = vals[i][1];
+    var dispPal = String(disp[i][1] || "").trim();
+    if (typeof rawPal === "boolean" || /^(true|false)$/i.test(dispPal)) vals[i][1] = "";
+    else vals[i][1] = dispPal;
+  }
+  pairRange.clearDataValidations();
+  sheet.getRange(3, ALFAH_PALLET_COL, rows, 1).setNumberFormat("@");
+  pairRange.setValues(vals);
+  var rules = alfahRejectRules_();
+  var start = -1;
+  for (i = 0; i <= rows; i++) {
+    var has = i < rows && alfahRowHasPart_(keys[i]);
+    if (has && start < 0) start = i;
+    if (!has && start >= 0) {
+      var len = i - start;
+      var sRng = sheet.getRange(3 + start, ALFAH_SORTED_COL, len, 1);
+      var pRng = sheet.getRange(3 + start, ALFAH_PALLET_COL, len, 1);
+      sRng.setDataValidation(rules.check).setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontSize(ALFAH_FONT);
+      pRng.setDataValidation(rules.pallet).setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontFamily("Arial").setFontSize(ALFAH_FONT).setFontWeight("bold");
+      start = -1;
+    }
+  }
+}
+
+function alfahRejectSheet_() {
+  var sheet = alfahFindSide_(alfahBook_(), ALFAH_REJECT_GID, ALFAH_REJECT_TAB);
+  if (!sheet || !String(sheet.getRange(1, 1).getValue() || "")) return null;
+  alfahFitRejectCols_(sheet);
+  return sheet;
+}
+
+function alfahFitRejectMenu() {
+  var sheet = alfahPrepareReject_(alfahSheet_());
+  SpreadsheetApp.getActiveSpreadsheet().toast("Spalten Aussortiert & Palette in " + sheet.getName() + " aktualisiert.", "Alfah Retouren", 4);
+}
+
 function alfahPrepareReject_(source) {
-  return alfahPrepareSide_(source, ALFAH_REJECT_GID, ALFAH_REJECT_TAB, ALFAH_REJECT_TITLE, ALFAH_REJECT_RED);
+  var sheet = alfahPrepareSide_(source, ALFAH_REJECT_GID, ALFAH_REJECT_TAB, ALFAH_REJECT_TITLE, ALFAH_REJECT_RED);
+  alfahFitRejectCols_(sheet);
+  return sheet;
 }
 
 function alfahPrepareDone_(source) {
@@ -1360,6 +1491,7 @@ function alfahMoveRows_(sheet, rows, dest, paint) {
     var tail = dest.getRange(destLast, 1, 1, 4).getDisplayValues()[0].join("");
     cursor = String(tail).trim() ? destLast + 2 : destLast + 1;
   }
+  var isReject = dest.getSheetId() === ALFAH_REJECT_GID || dest.getName() === ALFAH_REJECT_TAB;
   var moved = 0;
   for (i = 0; i < rows.length; i++) {
     var rowNumber = rows[i];
@@ -1367,6 +1499,7 @@ function alfahMoveRows_(sheet, rows, dest, paint) {
     if (key !== "|" && have[key]) continue;
     sheet.getRange(rowNumber, 1, 1, ALFAH_LAST_COL).copyTo(dest.getRange(cursor, 1), SpreadsheetApp.CopyPasteType.PASTE_NORMAL, false);
     if (paint) dest.getRange(cursor, 1, 1, ALFAH_LAST_COL).setBackground(paint);
+    if (isReject) alfahPutRejectCols_(dest, cursor);
     try { dest.setRowHeight(cursor, sheet.getRowHeight(rowNumber)); } catch (err) {}
     if (key !== "|") have[key] = true;
     moved++;
@@ -2102,7 +2235,7 @@ function staAppend_(entries) {
 var OEM_SHEET_ID = "13Oh7gDT8NAul2s0cwQUeaGwMcS3B2MYu0QOdFNMhXzM";
 var OEM_GID = 1905682522;
 var OEM_TAB = "OEM_Teile";
-var OEM_REPORT_MAIL = "francesco.berger@auto1.com";
+var OEM_REPORT_MAIL = "francesco.berger@auto1.com,bastian.frankhauser@auto1.com";
 var OEM_AUTO_RE = /^Alfah (R-\d{4,}|ohne R-Nr)\b/;
 var OEM_AUTO_STATUS = { "": true, "offen": true, "in klärung": true, "zurückgegeben": true, "nicht rückgabefähig": true, "storniert": true };
 

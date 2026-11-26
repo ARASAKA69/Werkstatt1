@@ -46,6 +46,7 @@
     { v: "sonstige", l: "Sonstige" }
   ];
   var CACHE_KEY = "rtp_cache_v1";
+  var PALLETS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P18", "P19", "P20"];
   var AUTO_MS = 60000;
   var CHECK_SVG = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 6L9 17l-5-5\"/></svg>";
   var COPY_SVG = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"9\" y=\"9\" width=\"11\" height=\"11\" rx=\"2\"/><path d=\"M5 15V5a1 1 0 0 1 1-1h9\"/></svg>";
@@ -186,8 +187,18 @@
   }
   function chkBtn(r, field) {
     var on = !!r[field];
-    var title = field === "geliefert" ? "Geliefert" : "Vorbereitet";
+    var title = field === "geliefert" ? "Geliefert" : field === "aussortiert" ? "Aussortiert" : "Vorbereitet";
     return "<button type=\"button\" class=\"rt-chk" + (on ? " on" : "") + (field === "geliefert" ? " deliver" : "") + "\" data-chk=\"" + field + "\" data-u=\"" + esc(r.uid) + "\" title=\"" + title + " umschalten\">" + CHECK_SVG + "</button>";
+  }
+  function palletSel(r) {
+    var cur = r.palette || "";
+    var list = PALLETS.slice();
+    if (cur && list.indexOf(cur) < 0) list.unshift(cur);
+    var h = "<select class=\"pal-sel" + (cur ? " set" : "") + "\" data-pal=\"1\" data-u=\"" + esc(r.uid) + "\"><option value=\"\">–</option>";
+    list.forEach(function (p) {
+      h += "<option value=\"" + esc(p) + "\"" + (cur === p ? " selected" : "") + ">" + esc(p) + "</option>";
+    });
+    return h + "</select>";
   }
   function linksHtml(r) {
     var h = "";
@@ -198,13 +209,13 @@
 
   var TH_TONES = {
     tab: "gray", datumMs: "blue", daysOpen: "orange", orderId: "gray", stockId: "blue", rNumber: "purple", article: "gray",
-    name: "gray", supplier: "orange", brand: "teal", who: "teal", state: "yellow", info: "gray", links: "blue", mailAt: "orange", vorbereitet: "green", geliefert: "green"
+    name: "gray", supplier: "orange", brand: "teal", who: "teal", state: "yellow", info: "gray", links: "blue", mailAt: "orange", vorbereitet: "green", geliefert: "green", aussortiert: "green", palette: "purple"
   };
   function thBadge(label, key, arrow) {
     return "<span class=\"th-badge h-" + (TH_TONES[key] || "gray") + "\">" + esc(label) + (arrow ? "<i>" + arrow + "</i>" : "") + "</span>";
   }
 
-  function colsFor(kind, withTab) {
+  function colsFor(kind, withTab, tabKey) {
     var c = [];
     if (withTab) c.push({ k: "tab", l: "Tab", html: function (r) { return tabPill(r.tab); }, sort: function (r) { return r.tab; } });
     c.push({ k: "datumMs", l: "Datum", cls: "nowrap", html: function (r) { return esc(r.date) + (r.time ? " <span class=\"muted\">" + esc(r.time) + "</span>" : ""); }, sort: function (r) { return r.datumMs || 0; } });
@@ -226,8 +237,13 @@
       c.push({ k: "info", l: "Info", p: 2, cls: "wrap", html: function (r) { return esc(r.info); } });
     }
     if (kind === "alfah") {
-      c.push({ k: "vorbereitet", l: "Vorb.", chk: true, html: function (r) { return chkBtn(r, "vorbereitet"); }, sort: function (r) { return r.vorbereitet ? 1 : 0; } });
-      c.push({ k: "geliefert", l: "Gel.", chk: true, html: function (r) { return chkBtn(r, "geliefert"); }, sort: function (r) { return r.geliefert ? 1 : 0; } });
+      if (tabKey === "abgelehnt") {
+        c.push({ k: "aussortiert", l: "Aussort.", chk: true, html: function (r) { return chkBtn(r, "aussortiert"); }, sort: function (r) { return r.aussortiert ? 1 : 0; } });
+        c.push({ k: "palette", l: "Palette", cls: "nowrap", html: palletSel, sort: function (r) { return r.palette || ""; } });
+      } else {
+        c.push({ k: "vorbereitet", l: "Vorb.", chk: true, html: function (r) { return chkBtn(r, "vorbereitet"); }, sort: function (r) { return r.vorbereitet ? 1 : 0; } });
+        c.push({ k: "geliefert", l: "Gel.", chk: true, html: function (r) { return chkBtn(r, "geliefert"); }, sort: function (r) { return r.geliefert ? 1 : 0; } });
+      }
     }
     return c;
   }
@@ -290,7 +306,7 @@
   }
 
   function hay(r) {
-    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.status, stateLabel(r)].join(" ")) + " " + compact(r.article);
+    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.status, r.palette, stateLabel(r)].join(" ")) + " " + compact(r.article);
   }
 
   function tabFilter(key) {
@@ -305,11 +321,18 @@
     var qc = compact(f.q);
     return tab.rows.filter(function (r) {
       if (tab.kind === "alfah") {
-        if (f.state === "chase") { if (r.chase !== "red") return false; }
-        else if (f.state === "asked") { if (r.chase !== "orange") return false; }
-        else if (f.state === "todoPack") { if (!(r.state === "bereit" && !r.vorbereitet)) return false; }
-        else if (f.state === "todoShip") { if (!(r.vorbereitet && !r.geliefert)) return false; }
-        else if (f.state && r.state !== f.state) return false;
+        if (tab.key === "abgelehnt") {
+          if (f.state === "unsorted") { if (r.aussortiert) return false; }
+          else if (f.state === "sorted") { if (!r.aussortiert) return false; }
+          else if (f.state === "no_pal") { if (r.palette) return false; }
+          else if (f.state && f.state.indexOf("pal:") === 0) { if (r.palette !== f.state.slice(4)) return false; }
+        } else {
+          if (f.state === "chase") { if (r.chase !== "red") return false; }
+          else if (f.state === "asked") { if (r.chase !== "orange") return false; }
+          else if (f.state === "todoPack") { if (!(r.state === "bereit" && !r.vorbereitet)) return false; }
+          else if (f.state === "todoShip") { if (!(r.vorbereitet && !r.geliefert)) return false; }
+          else if (f.state && r.state !== f.state) return false;
+        }
       }
       if (f.supplier && r.supplier !== f.supplier) return false;
       if (q) {
@@ -645,7 +668,7 @@
     }
     var f = tabFilter(key);
     var s = tabSort(key);
-    var cols = colsFor(tab.kind, false);
+    var cols = colsFor(tab.kind, false, key);
     var rows = sortRows(filterRows(tab, f), cols, s);
     $("viewSub").textContent = rows.length + " von " + tab.rows.length + " Einträgen · Blatt \"" + tab.sheet + "\"" + (tab.archive ? " · Archiv" : "");
     var h = "<div class=\"toolbar\">";
@@ -653,6 +676,17 @@
     if (tab.kind === "alfah" && !tab.archive) {
       h += "<select id=\"fState\">" + STATE_FILTERS.map(function (o) {
         return "<option value=\"" + o.v + "\"" + (f.state === o.v ? " selected" : "") + ">" + esc(o.l) + "</option>";
+      }).join("") + "</select>";
+    } else if (key === "abgelehnt") {
+      var usedPals = uniq(tab.rows, "palette");
+      var palOpts = [
+        { v: "", l: "Alle (Aussortiert / Palette)" },
+        { v: "unsorted", l: "Noch nicht aussortiert" },
+        { v: "sorted", l: "Aussortiert" },
+        { v: "no_pal", l: "Ohne Palette" }
+      ].concat(usedPals.map(function (p) { return { v: "pal:" + p, l: "Palette " + p }; }));
+      h += "<select id=\"fState\">" + palOpts.map(function (o) {
+        return "<option value=\"" + esc(o.v) + "\"" + (f.state === o.v ? " selected" : "") + ">" + esc(o.l) + "</option>";
       }).join("") + "</select>";
     }
     var sups = uniq(tab.rows, "supplier");
@@ -806,8 +840,13 @@
 
     var h = "<div class=\"dgrid\"><div class=\"dcol\">";
     h += "<div class=\"quick-bar\">";
-    if (isAlfah) h += "<span class=\"quick-chk" + (r.vorbereitet ? " on" : "") + "\">" + chkBtn(r, "vorbereitet") + " Vorbereitet</span>";
-    if (isAlfah) h += "<span class=\"quick-chk" + (r.geliefert ? " on" : "") + "\">" + chkBtn(r, "geliefert") + " Geliefert</span>";
+    if (r.tab === "abgelehnt") {
+      h += "<span class=\"quick-chk" + (r.aussortiert ? " on" : "") + "\">" + chkBtn(r, "aussortiert") + " Aussortiert</span>";
+      h += "<span class=\"quick-pal\">Palette " + palletSel(r) + "</span>";
+    } else if (isAlfah) {
+      h += "<span class=\"quick-chk" + (r.vorbereitet ? " on" : "") + "\">" + chkBtn(r, "vorbereitet") + " Vorbereitet</span>";
+      h += "<span class=\"quick-chk" + (r.geliefert ? " on" : "") + "\">" + chkBtn(r, "geliefert") + " Geliefert</span>";
+    }
     if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn green\" id=\"qGreen\">Auf Grün setzen</button>";
     if (tab.archive) h += "<button type=\"button\" class=\"btn ghost\" id=\"qRestore\">Zurück nach Alfah</button>";
     h += linksHtml(r);
@@ -1020,7 +1059,7 @@
     setChkUi(r.uid, field, next, true);
     call("rtpToggleCheck", [r.tab, r.row, ident(r), field, next], function (res) {
       setChkUi(r.uid, field, next, false);
-      var msg = (field === "geliefert" ? "Geliefert" : "Vorbereitet") + (next ? " gesetzt" : " entfernt") + " · " + rowLabel(r);
+      var msg = (field === "geliefert" ? "Geliefert" : field === "aussortiert" ? "Aussortiert" : "Vorbereitet") + (next ? " gesetzt" : " entfernt") + " · " + rowLabel(r);
       if (res.movedTo === "geliefert") msg += " · nach Alfah Geliefert verschoben";
       else if (res.bothCheckedNotGreen) msg += " · noch nicht grün, bleibt in Alfah";
       toast(msg, "ok");
@@ -1032,7 +1071,45 @@
     });
   }
 
+  function setPalUi(uid, val, busy) {
+    var nodes = document.querySelectorAll("[data-pal][data-u=\"" + uid + "\"]");
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].value = val || "";
+      nodes[i].classList.toggle("set", !!val);
+      nodes[i].disabled = !!busy;
+    }
+  }
+
+  function changePal(sel) {
+    var r = S.idx[sel.getAttribute("data-u")];
+    if (!r) return;
+    var prevPal = r.palette || "";
+    var prevSort = !!r.aussortiert;
+    var nextPal = sel.value || "";
+    var nextSort = nextPal ? true : prevSort;
+    r.palette = nextPal;
+    r.aussortiert = nextSort;
+    setPalUi(r.uid, nextPal, true);
+    if (nextSort !== prevSort) setChkUi(r.uid, "aussortiert", nextSort, true);
+    call("rtpSetRejectPallet", [r.row, ident(r), nextPal], function () {
+      setPalUi(r.uid, nextPal, false);
+      setChkUi(r.uid, "aussortiert", nextSort, false);
+      toast((nextPal ? "Palette " + nextPal + " gesetzt" : "Palette entfernt") + " · " + rowLabel(r), "ok");
+      load(false);
+    }, function () {
+      r.palette = prevPal;
+      r.aussortiert = prevSort;
+      setPalUi(r.uid, prevPal, false);
+      setChkUi(r.uid, "aussortiert", prevSort, false);
+    });
+  }
+
   document.addEventListener("click", function (e) {
+    var p = e.target && e.target.closest ? e.target.closest("[data-pal]") : null;
+    if (p) {
+      e.stopPropagation();
+      return;
+    }
     var c = e.target && e.target.closest ? e.target.closest("[data-chk]") : null;
     if (c) {
       e.preventDefault();
@@ -1051,6 +1128,13 @@
       toast(val + " kopiert", "ok");
     } else {
       toast("Kopieren nicht möglich", "err");
+    }
+  }, true);
+  document.addEventListener("change", function (e) {
+    var p = e.target && e.target.closest ? e.target.closest("[data-pal]") : null;
+    if (p) {
+      e.stopPropagation();
+      changePal(p);
     }
   }, true);
   document.addEventListener("input", function (e) {

@@ -270,8 +270,12 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
     var info = String(d[11] || "").trim();
     var mailUrl = rtpRichLink_(richLinks[i][0]) || rtpFormulaUrl_(formulas[i][0]);
     var searchUrl = rtpRichLink_(richLinks[i][1]) || rtpFormulaUrl_(formulas[i][1]) || (rNumber ? rtpSearchUrl_(rNumber) : "");
-    var vorbereitet = rtpChecked_(vals[i][14]);
-    var geliefert = rtpChecked_(vals[i][15]);
+    var isRejectTab = cfg.key === "abgelehnt";
+    var vorbereitet = isRejectTab ? false : rtpChecked_(vals[i][14]);
+    var geliefert = isRejectTab ? false : rtpChecked_(vals[i][15]);
+    var aussortiert = isRejectTab ? rtpChecked_(vals[i][14]) : false;
+    var rawPal = String(d[15] || "").trim();
+    var palette = isRejectTab && !/^(true|false)$/i.test(rawPal) ? rawPal : "";
     var bg = String(bgs[i][0] || "").trim().toLowerCase();
     var ms = rtpToMs_(vals[i][7], d[8]);
     var mailAt = String(d[16] || "").trim();
@@ -299,6 +303,8 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
       searchUrl: searchUrl,
       vorbereitet: vorbereitet,
       geliefert: geliefert,
+      aussortiert: aussortiert,
+      palette: palette,
       bg: bg,
       state: rtpClassifyAlfah_(status, info, bg, cfg.key),
       mailAt: mailAt,

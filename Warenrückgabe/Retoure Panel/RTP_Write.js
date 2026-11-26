@@ -116,10 +116,25 @@ function rtpPutLink_(cell, url, label, color) {
 
 function rtpPutAlfahChecks_(sheet, rowNumber) {
   var boxes = sheet.getRange(rowNumber, 15, 1, 2);
+  boxes.clearDataValidations();
   boxes.setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
   boxes.setHorizontalAlignment("center");
   boxes.setVerticalAlignment("middle");
   boxes.setFontSize(RTP_FONT);
+}
+
+function rtpPutRejectCols_(sheet, rowNumber, sortedVal, palletVal) {
+  var sortCell = sheet.getRange(rowNumber, 15);
+  var palCell = sheet.getRange(rowNumber, 16);
+  sortCell.clearDataValidations();
+  palCell.clearDataValidations();
+  sortCell.setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+  if (sortedVal !== undefined) sortCell.setValue(!!sortedVal);
+  sortCell.setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontSize(RTP_FONT);
+  palCell.setNumberFormat("@");
+  palCell.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(RTP_PALLETS, true).setAllowInvalid(true).build());
+  if (palletVal !== undefined) palCell.setValue(String(palletVal || "").trim());
+  palCell.setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontFamily("Arial").setFontSize(RTP_FONT).setFontWeight("bold");
 }
 
 function rtpPaintSupplierRow_(sheet, rowNumber, accent) {
@@ -226,7 +241,12 @@ function rtpEnsureAlfahTab_(ss, cfg) {
       .setHorizontalAlignment("left")
       .setVerticalAlignment("middle");
     var head = sh.getRange(2, 1, 1, RTP_ALFAH_COLS);
-    head.setValues([RTP_ALFAH_HEADERS]);
+    var headRow = RTP_ALFAH_HEADERS.slice();
+    if (cfg.key === "abgelehnt") {
+      headRow[14] = "Aussortiert";
+      headRow[15] = "Palette";
+    }
+    head.setValues([headRow]);
     head.setBackground(cfg.color);
     head.setFontColor("#ffffff");
     head.setFontWeight("bold");
@@ -239,6 +259,10 @@ function rtpEnsureAlfahTab_(ss, cfg) {
     sh.setRowHeight(1, 22);
     sh.setRowHeight(2, 32);
     for (var c = 0; c < RTP_ALFAH_WIDTHS.length; c++) sh.setColumnWidth(c + 1, RTP_ALFAH_WIDTHS[c]);
+    if (cfg.key === "abgelehnt") {
+      sh.setColumnWidth(15, 56);
+      sh.setColumnWidth(16, 64);
+    }
   }
   return sh;
 }
@@ -299,6 +323,8 @@ function rtpMoveAlfahRows_(sourceSheet, rows, destSheet, forceBg) {
     var tail = destSheet.getRange(destLast, 1, 1, 4).getDisplayValues()[0].join("");
     cursor = String(tail).trim() ? destLast + 2 : destLast + 1;
   }
+  var rejCfg = rtpTabConfig_("abgelehnt");
+  var isReject = destSheet.getSheetId() === rejCfg.gid || destSheet.getName() === rejCfg.sheet;
   var moved = 0;
   for (var m = 0; m < sorted.length; m++) {
     var rowNumber = sorted[m];
@@ -307,6 +333,7 @@ function rtpMoveAlfahRows_(sourceSheet, rows, destSheet, forceBg) {
     if (key !== "|" && have[key]) continue;
     sourceSheet.getRange(rowNumber, 1, 1, RTP_ALFAH_COLS).copyTo(destSheet.getRange(cursor, 1), SpreadsheetApp.CopyPasteType.PASTE_NORMAL, false);
     if (forceBg) destSheet.getRange(cursor, 1, 1, RTP_ALFAH_COLS).setBackground(forceBg);
+    if (isReject) rtpPutRejectCols_(destSheet, cursor, false, "");
     try { destSheet.setRowHeight(cursor, sourceSheet.getRowHeight(rowNumber)); } catch (e) {}
     if (key !== "|") have[key] = true;
     moved++;
@@ -391,6 +418,14 @@ function rtpToggleCheck(tabKey, row, ident, field, checked) {
     if (!sh) throw new Error("Tabellenblatt " + cfg.sheet + " fehlt.");
     var targetRow = rtpLocateRow_(sh, cfg, row, ident);
     var nextVal = !!checked;
+    if (cfg.key === "abgelehnt") {
+      var sortCell = sh.getRange(targetRow, 15);
+      sortCell.clearDataValidations();
+      sortCell.setDataValidation(SpreadsheetApp.newDataValidation().requireCheckbox().build());
+      sortCell.setValue(nextVal);
+      sortCell.setBackground("#ffffff").setFontColor("#1f2933").setHorizontalAlignment("center").setVerticalAlignment("middle").setFontSize(RTP_FONT);
+      return { row: targetRow, checked: nextVal, movedTo: "" };
+    }
     if (cfg.kind === "alfah") {
       var col = field === "geliefert" ? 16 : 15;
       rtpPutAlfahChecks_(sh, targetRow);
@@ -680,6 +715,21 @@ function rtpApplyRuecksendung(raw) {
   });
 }
 
+function rtpSetRejectPallet(row, ident, pallet) {
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_("abgelehnt");
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt " + cfg.sheet + " fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    var clean = String(pallet || "").trim();
+    var curSorted = rtpChecked_(sh.getRange(targetRow, 15).getValue());
+    var nextSorted = clean ? true : curSorted;
+    rtpPutRejectCols_(sh, targetRow, nextSorted, clean);
+    return { row: targetRow, palette: clean, aussortiert: nextSorted };
+  });
+}
+
 function rtpRestoreAlfahRow(fromTabKey, row, ident) {
   return rtpRun_(function () {
     if (fromTabKey !== "geliefert" && fromTabKey !== "abgelehnt") {
@@ -699,6 +749,8 @@ function rtpRestoreAlfahRow(fromTabKey, row, ident) {
       dest.getRange(cursor, 16).setValue(false);
     } else {
       rtpApplyAlfahState_(dest, cursor, "offen", "", true);
+      rtpPutAlfahChecks_(dest, cursor);
+      dest.getRange(cursor, 15, 1, 2).setValues([[false, false]]);
     }
     var above = targetRow <= 3 || rtpRowBlank_(src, targetRow - 1, RTP_ALFAH_COLS);
     var span = above && rtpRowBlank_(src, targetRow + 1, RTP_ALFAH_COLS) ? 2 : 1;
