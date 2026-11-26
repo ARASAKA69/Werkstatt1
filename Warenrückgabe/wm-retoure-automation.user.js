@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WM Warenrückgabe Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      5.0
+// @version      5.1
 // @description  Automatisiert WM Warenrückgabe per EAN-Scan und schreibt die Teile ins WM-Blatt
 // @author       ARASAKA
 // @match        *://*.customer-de.wm.de/*
@@ -19,7 +19,7 @@
 (function() {
     'use strict';
 
-    const BOT_VERSION = '5.0';
+    const BOT_VERSION = '5.1';
     const MITTEILUNG_TEXT = 'Passt Nicht.';
     const HUD_POS_KEY = 'wm_retoure_hud_position';
     const PENDING_NEUE_SUCHE_KEY = 'wm_retoure_pending_neue_suche';
@@ -1099,6 +1099,9 @@
         });
     }
 
+    var sheetQueueRunning = false;
+    var sheetRetryTimer = null;
+
     function postWmSheet(row) {
         var url = sheetUrl();
         if (!url) return Promise.resolve({ ok: false, error: 'Sheet-Link fehlt' });
@@ -1111,30 +1114,44 @@
             if (sheetBusyToken === row.token) sheetBusyToken = '';
             if (data.added || data.skipped) dropPending(row.token);
             markSheetNote(data.added ? 'Im Blatt WM' : (data.skipped ? 'Schon im Blatt' : 'Nichts ins Blatt geschrieben'), row.token);
+            paintSheetState();
             return data;
         }).catch(function(err) {
             if (sheetBusyToken === row.token) sheetBusyToken = '';
             var message = err && err.message ? err.message : 'Sheet fehlgeschlagen';
             if (message === 'läuft') return { ok: false, error: message };
             if (message === 'unbekannt') message = 'Web-App neu veröffentlichen';
-            markSheetNote(message, row.token);
+            markSheetNote(message + ' · Retry läuft…', row.token);
+            paintSheetState();
             return { ok: false, error: message };
         });
     }
 
     function loadPending() {
+        var list = [];
         try {
-            var data = JSON.parse(sessionStorage.getItem(PENDING_SHEET_KEY) || '[]');
-            if (Array.isArray(data)) return data.filter(function(item) { return item && item.token; });
-            if (data && data.token) return [data];
+            var gmRaw = GM_getValue(PENDING_SHEET_KEY, '[]');
+            var gmData = JSON.parse(typeof gmRaw === 'string' ? gmRaw : '[]');
+            if (Array.isArray(gmData)) list = gmData.filter(function(item) { return item && item.token; });
         } catch (e) {}
-        return [];
+        try {
+            var ssRaw = sessionStorage.getItem(PENDING_SHEET_KEY);
+            if (ssRaw) {
+                var ssData = JSON.parse(ssRaw);
+                var arr = Array.isArray(ssData) ? ssData : (ssData && ssData.token ? [ssData] : []);
+                arr.forEach(function(item) {
+                    if (item && item.token && !list.some(function(x) { return x.token === item.token; })) list.push(item);
+                });
+                sessionStorage.removeItem(PENDING_SHEET_KEY);
+                savePending(list);
+            }
+        } catch (e2) {}
+        return list;
     }
 
     function savePending(list) {
         try {
-            if (!list.length) sessionStorage.removeItem(PENDING_SHEET_KEY);
-            else sessionStorage.setItem(PENDING_SHEET_KEY, JSON.stringify(list));
+            GM_setValue(PENDING_SHEET_KEY, JSON.stringify(list || []));
         } catch (e) {}
     }
 
@@ -1143,16 +1160,49 @@
         var list = loadPending().filter(function(item) { return item.token !== row.token; });
         list.push(row);
         savePending(list);
+        paintSheetState();
     }
 
     function dropPending(token) {
         if (!token) return;
         savePending(loadPending().filter(function(item) { return item.token !== token; }));
+        paintSheetState();
     }
 
-    function retryPendingSheet() {
-        if (!sheetUrl()) return;
-        loadPending().forEach(function(row) { postWmSheet(row); });
+    function schedulePendingRetry(ms) {
+        if (sheetRetryTimer) clearTimeout(sheetRetryTimer);
+        if (!loadPending().length) return;
+        sheetRetryTimer = setTimeout(function() {
+            sheetRetryTimer = null;
+            retryPendingSheet();
+        }, ms || 6000);
+    }
+
+    async function retryPendingSheet() {
+        if (sheetQueueRunning || !sheetUrl()) return;
+        var list = loadPending();
+        if (!list.length) {
+            paintSheetState();
+            return;
+        }
+        sheetQueueRunning = true;
+        paintSheetState();
+        var failed = false;
+        try {
+            for (var i = 0; i < list.length; i++) {
+                var row = list[i];
+                if (!loadPending().some(function(x) { return x.token === row.token; })) continue;
+                var res = await postWmSheet(row);
+                if (!(res && (res.added || res.skipped))) {
+                    failed = true;
+                    break;
+                }
+            }
+        } finally {
+            sheetQueueRunning = false;
+            paintSheetState();
+            if (failed || loadPending().length) schedulePendingRetry(6000);
+        }
     }
 
     function showQuantityPicker(control, options, onPick) {
@@ -1304,7 +1354,7 @@
         var row = sheetPayload(info);
         rememberPending(row);
         sessionStorage.removeItem('wm_retoure_qty_hold');
-        if (sheetUrl()) postWmSheet(row);
+        if (sheetUrl()) retryPendingSheet();
         showHud('WM RETOURE LÄUFT', 'Menge ' + option.numeric + (info.stockId ? ' · ' + info.stockId : '') + ' — übernehme das Teil...', false);
         await sleep(250);
         var submit = findClickableByText('Übernehmen', true);
@@ -1990,8 +2040,19 @@
             return;
         }
         var ok = !!sheetUrl();
-        state.textContent = ok ? 'verbunden' : 'Link fehlt';
-        state.className = 'wm-sheet-state' + (ok ? ' is-ok' : ' is-bad');
+        var pending = loadPending().length;
+        if (!ok) {
+            state.textContent = 'Link fehlt';
+            state.className = 'wm-sheet-state is-bad';
+            return;
+        }
+        if (pending > 0) {
+            state.textContent = sheetQueueRunning ? ('sync ' + pending + '…') : (pending + ' in Retry');
+            state.className = 'wm-sheet-state';
+            return;
+        }
+        state.textContent = 'verbunden';
+        state.className = 'wm-sheet-state is-ok';
     }
 
     function bindIdentity(popup) {
@@ -2147,6 +2208,7 @@
     function boot() {
         if (!pageHasText('Warenrückgabe')) return;
         retryPendingSheet();
+        setInterval(function() { if (loadPending().length) retryPendingSheet(); }, 8000);
         var page = detectPage();
         if (page === 'article' && sessionStorage.getItem(ACTIVE_FLOW_KEY) !== '1' && findClickableByText('Auswählen', true)) {
             sessionStorage.setItem(ACTIVE_FLOW_KEY, '1');

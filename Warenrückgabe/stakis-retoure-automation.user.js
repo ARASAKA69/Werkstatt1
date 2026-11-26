@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STAKIS Warenrückgabe Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Sucht STAKIS Lieferungen per EAN, nimmt den ältesten Beleg und schreibt ihn ins Blatt STA
 // @author       ARASAKA
 // @match        *://*.stakis.de/*
@@ -19,9 +19,10 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0';
+    var BOT_VERSION = '1.1';
     var WORKER_KEY = 'sta_retoure_worker';
     var SHEET_URL_KEY = 'sta_retoure_sheet_url';
+    var SHEET_OUTBOX_KEY = 'sta_retoure_sheet_outbox';
     var COUNT_KEY = 'sta_retoure_count';
     var LAST_KEY = 'sta_retoure_last';
     var GEAR_KEY = 'sta_retoure_gear';
@@ -35,6 +36,8 @@
     var boundInput = null;
     var waitPick = null;
     var sheetBusy = '';
+    var sheetQueueRunning = false;
+    var sheetRetryTimer = null;
 
     function sleep(ms) {
         return new Promise(function (resolve) { setTimeout(resolve, ms); });
@@ -1185,6 +1188,78 @@
         });
     }
 
+    function loadSheetOutbox() {
+        try {
+            var raw = gmGet(SHEET_OUTBOX_KEY, '[]');
+            var data = JSON.parse(typeof raw === 'string' ? raw : '[]');
+            if (Array.isArray(data)) return data.filter(function (x) { return x && x.token; });
+        } catch (e) {}
+        return [];
+    }
+
+    function saveSheetOutbox(list) {
+        gmSet(SHEET_OUTBOX_KEY, JSON.stringify(list || []));
+    }
+
+    function markLastSheetNote(token, note) {
+        var last = loadLast();
+        if (!last || (token && last.token && last.token !== token)) return;
+        last.sheet = note;
+        saveLast(last);
+        var panel = hudEl();
+        if (!panel) return;
+        var lastDivs = panel.querySelectorAll('.last > div');
+        if (lastDivs.length >= 3) lastDivs[lastDivs.length - 1].textContent = note;
+    }
+
+    function enqueueStaSheet(row) {
+        if (!row || !row.token) return;
+        var list = loadSheetOutbox().filter(function (x) { return x.token !== row.token; });
+        list.push(row);
+        saveSheetOutbox(list);
+        flushStaSheetOutbox();
+    }
+
+    function dropStaSheet(token) {
+        if (!token) return;
+        saveSheetOutbox(loadSheetOutbox().filter(function (x) { return x.token !== token; }));
+    }
+
+    function scheduleStaSheetRetry(ms) {
+        if (sheetRetryTimer) clearTimeout(sheetRetryTimer);
+        if (!loadSheetOutbox().length) return;
+        sheetRetryTimer = setTimeout(function () {
+            sheetRetryTimer = null;
+            flushStaSheetOutbox();
+        }, ms || 6000);
+    }
+
+    async function flushStaSheetOutbox() {
+        if (sheetQueueRunning || !sheetUrl()) return;
+        var list = loadSheetOutbox();
+        if (!list.length) return;
+        sheetQueueRunning = true;
+        var failed = false;
+        try {
+            for (var i = 0; i < list.length; i++) {
+                var row = list[i];
+                if (!loadSheetOutbox().some(function (x) { return x.token === row.token; })) continue;
+                var saved = await postSheet(row);
+                if (saved && saved.ok) {
+                    dropStaSheet(row.token);
+                    markLastSheetNote(row.token, (saved.added || 0) > 0 ? 'Im Blatt STA' : 'Steht schon im Blatt STA');
+                } else {
+                    markLastSheetNote(row.token, 'Sheet Retry läuft… (' + ((saved && saved.error) || 'Fehler') + ')');
+                    failed = true;
+                    break;
+                }
+            }
+        } finally {
+            sheetQueueRunning = false;
+            if (failed || loadSheetOutbox().length) scheduleStaSheetRetry(6000);
+        }
+    }
+
     function askChoice(lines) {
         setSlot('');
         paintHud('Lieferung hat ' + lines.length + ' Positionen. Welches Teil geht zurück?', '');
@@ -1385,18 +1460,19 @@
                 qty: parsed.qty,
                 token: [ean, beleg, parsed.article || ean].join('|')
             };
-            var saved = await postSheet(row);
-            var note = saved && saved.ok ? ((saved.added || 0) > 0 ? 'Im Blatt STA' : 'Steht schon im Blatt STA') : ('Nicht im Blatt: ' + ((saved && saved.error) || 'Fehler'));
+            var note = sheetUrl() ? 'Übertrage ins Blatt STA…' : 'Sheet-Link fehlt (Zahnrad)';
             saveLast({
+                token: row.token,
                 name: parsed.name,
                 article: parsed.article || ean,
                 beleg: beleg,
                 stockId: stock,
                 sheet: note
             });
+            enqueueStaSheet(row);
             setBasketCount(basketCount() + 1);
             clearSearch();
-            paintHud('Drin. Suche ist leer für das nächste Teil. ' + note, saved && saved.ok ? 'ok' : 'bad');
+            paintHud('Drin. Suche ist leer für das nächste Teil. ' + note, sheetUrl() ? 'ok' : 'bad');
         } catch (err) {
             paintHud(err && err.message ? err.message : String(err), 'bad');
             selectSearch();
@@ -1770,5 +1846,7 @@
         }
         if (!hudEl() && isBotPage()) boot();
     }, 700);
+    setInterval(function () { if (loadSheetOutbox().length) flushStaSheetOutbox(); }, 8000);
+    flushStaSheetOutbox();
     boot();
 })();

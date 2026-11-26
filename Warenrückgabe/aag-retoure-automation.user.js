@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AAG Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0-rc.2
+// @version      1.0.0-rc.3
 // @description  Sucht AAG Retouren, nimmt nur die neueste Lieferung und schreibt sie ins Blatt KNOLL / AAG
 // @author       ARASAKA
 // @match        https://portal.allianceautomotive.de/*
@@ -22,7 +22,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0 RC2';
+    var BOT_VERSION = '1.0 RC3';
     var WORKER_KEY = 'aag_retoure_worker';
     var SHEET_URL_KEY = 'aag_retoure_sheet_url';
     var GRUND = 'Falscher Artikel';
@@ -35,6 +35,7 @@
     var BARCODE_KEY = 'aag_retoure_barcode_key';
     var TRANSLATE_KEY = 'aag_retoure_translate';
     var PATHS_KEY = 'aag_retoure_api_paths';
+    var SHEET_OUTBOX_KEY = 'aag_retoure_sheet_outbox';
     var MIN_LEN = 3;
 
     var bearer = '';
@@ -54,6 +55,8 @@
     var askWait = null;
     var lastEan = '';
     var sheetBusyToken = '';
+    var sheetQueueRunning = false;
+    var sheetRetryTimer = null;
     var lastPath = location.pathname;
     var grundAt = 0;
     var grundTries = 0;
@@ -136,14 +139,89 @@
         return true;
     }
 
+    function loadSheetOutbox() {
+        try {
+            var raw = gmGet(SHEET_OUTBOX_KEY, '[]');
+            var data = JSON.parse(typeof raw === 'string' ? raw : '[]');
+            if (Array.isArray(data)) return data.filter(function (x) { return x && x.token; });
+        } catch (e) {}
+        return [];
+    }
+
+    function saveSheetOutbox(list) {
+        gmSet(SHEET_OUTBOX_KEY, JSON.stringify(list || []));
+    }
+
+    function enqueueAagSheet(row) {
+        if (!row || !row.token) return;
+        var list = loadSheetOutbox().filter(function (x) { return x.token !== row.token; });
+        list.push(row);
+        saveSheetOutbox(list);
+        paintSheet();
+        flushAagSheetOutbox();
+    }
+
+    function dropAagSheet(token) {
+        if (!token) return;
+        saveSheetOutbox(loadSheetOutbox().filter(function (x) { return x.token !== token; }));
+        paintSheet();
+    }
+
+    function scheduleAagSheetRetry(ms) {
+        if (sheetRetryTimer) clearTimeout(sheetRetryTimer);
+        if (!loadSheetOutbox().length) return;
+        sheetRetryTimer = setTimeout(function () {
+            sheetRetryTimer = null;
+            flushAagSheetOutbox();
+        }, ms || 6000);
+    }
+
+    async function flushAagSheetOutbox() {
+        if (sheetQueueRunning || !sheetUrl()) return;
+        var list = loadSheetOutbox();
+        if (!list.length) {
+            paintSheet();
+            return;
+        }
+        sheetQueueRunning = true;
+        paintSheet();
+        var failed = false;
+        try {
+            for (var i = 0; i < list.length; i++) {
+                var row = list[i];
+                if (!loadSheetOutbox().some(function (x) { return x.token === row.token; })) continue;
+                var res = await postAagSheet(row);
+                if (res && (res.added || res.skipped)) {
+                    dropAagSheet(row.token);
+                } else {
+                    failed = true;
+                    break;
+                }
+            }
+        } finally {
+            sheetQueueRunning = false;
+            paintSheet();
+            if (failed || loadSheetOutbox().length) scheduleAagSheetRetry(6000);
+        }
+    }
+
     function paintSheet() {
         var box = document.getElementById('aag-retoure-sheet-box');
         var state = document.getElementById('aag-retoure-sheet-state');
         var saved = sheetUrl();
+        var pending = loadSheetOutbox().length;
         if (box) box.hidden = !!saved;
         if (state) {
-            state.textContent = saved ? 'verbunden' : 'Link fehlt';
-            state.className = 'aag-sheet-state' + (saved ? ' is-ok' : ' is-bad');
+            if (!saved) {
+                state.textContent = 'Link fehlt';
+                state.className = 'aag-sheet-state is-bad';
+            } else if (pending > 0) {
+                state.textContent = sheetQueueRunning ? ('sync ' + pending + '…') : (pending + ' in Retry');
+                state.className = 'aag-sheet-state';
+            } else {
+                state.textContent = 'verbunden';
+                state.className = 'aag-sheet-state is-ok';
+            }
         }
     }
 
@@ -1949,7 +2027,7 @@
         rememberAdded({ article: code, name: added.name || '', ls: added.ls || '' });
         var stockBox = document.getElementById('aag-retoure-stock');
         if (stockBox) stockBox.value = '';
-        var sheet = await postAagSheet({
+        enqueueAagSheet({
             token: [code, added.ls || '', extra.stockId || ''].join('|'),
             orderId: added.ls || '',
             stockId: extra.stockId || '',
@@ -1959,9 +2037,7 @@
             who: extra.who || '',
             ean: lastEan && lastEan !== code ? lastEan : ''
         });
-        if (sheet && sheet.added) setStatus(code + ' im Warenkorb und im Blatt KNOLL / AAG.', 'done');
-        else if (sheet && sheet.skipped) setStatus(code + ' im Warenkorb. Steht schon im Blatt.', 'done');
-        else setStatus(code + ' im Warenkorb. Sheet: ' + ((sheet && sheet.error) || 'nicht geschrieben') + '.', 'warn');
+        setStatus(code + ' im Warenkorb.' + (sheetUrl() ? ' Blatt KNOLL / AAG wird im Hintergrund geschrieben.' : ' Sheet-Link fehlt.'), sheetUrl() ? 'done' : 'warn');
         focusScan();
     }
 
@@ -2576,7 +2652,10 @@
                 return;
             }
             paintSheet();
-            if (sheetUrl()) setStatus('Sheet-Link gespeichert.', 'done');
+            if (sheetUrl()) {
+                setStatus('Sheet-Link gespeichert.', 'done');
+                flushAagSheetOutbox();
+            }
         }
         sheet.addEventListener('change', commitSheet);
         sheet.addEventListener('keydown', function (e) {
@@ -2663,6 +2742,8 @@
             maybeCartReasons();
         }, 700);
         continueFlow();
+        flushAagSheetOutbox();
+        setInterval(function () { if (loadSheetOutbox().length) flushAagSheetOutbox(); }, 8000);
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

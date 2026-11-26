@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ALFAH Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0
+// @version      1.1
 // @description  Legt ALFAH Retouren an, zeigt die R-Nummer und schreibt sie ins Sheet
 // @author       ARASAKA
 // @match        https://alfah.de/*
@@ -24,12 +24,13 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0';
+    var BOT_VERSION = '1.1';
     var BASE = 'https://alfah.de/';
     var QUEUE_KEY = 'alfah_retoure_queue';
     var ORDER_CACHE_KEY = 'alfah_retoure_orders';
     var WORKER_KEY = 'alfah_retoure_worker';
     var SHEET_URL_KEY = 'alfah_retoure_sheet_url';
+    var SHEET_OUTBOX_KEY = 'alfah_retoure_sheet_outbox';
     var SHEET_WEB_APP_URL = '';
     var HISTORY_KEY = 'alfah_retoure_history';
     var ADMIN_PASS = '1208';
@@ -570,6 +571,82 @@
             });
         });
         return chain.then(function () { return { ok: true, added: added, skipped: skipped }; });
+    }
+
+    var alfahOutboxRunning = false;
+    var alfahOutboxTimer = null;
+
+    function loadAlfahOutbox() {
+        try {
+            var raw = GM_getValue(SHEET_OUTBOX_KEY, '[]');
+            var data = JSON.parse(typeof raw === 'string' ? raw : '[]');
+            if (Array.isArray(data)) return data.filter(function (x) { return x && x.caseId; });
+        } catch (e) {}
+        return [];
+    }
+
+    function saveAlfahOutbox(list) {
+        try { GM_setValue(SHEET_OUTBOX_KEY, JSON.stringify(list || [])); } catch (e) {}
+    }
+
+    function enqueueAlfahOutbox(rows) {
+        if (!rows || !rows.length) return;
+        var list = loadAlfahOutbox();
+        rows.forEach(function (row) {
+            if (!row || !row.caseId) return;
+            var key = row.caseId + '|' + (row.article || '');
+            list = list.filter(function (x) { return (x.caseId + '|' + (x.article || '')) !== key; });
+            list.push(row);
+        });
+        saveAlfahOutbox(list);
+        flushAlfahOutbox();
+    }
+
+    function dropAlfahOutbox(rows) {
+        if (!rows || !rows.length) return;
+        var drop = {};
+        rows.forEach(function (r) {
+            if (r && r.caseId) drop[r.caseId + '|' + (r.article || '')] = true;
+            if (r && r.lines) r.lines.forEach(function (l) { if (l && l.caseId) drop[l.caseId + '|' + (l.article || '')] = true; });
+        });
+        saveAlfahOutbox(loadAlfahOutbox().filter(function (x) { return !drop[x.caseId + '|' + (x.article || '')]; }));
+    }
+
+    function scheduleAlfahOutbox(ms) {
+        if (alfahOutboxTimer) clearTimeout(alfahOutboxTimer);
+        if (!loadAlfahOutbox().length) return;
+        alfahOutboxTimer = setTimeout(function () {
+            alfahOutboxTimer = null;
+            flushAlfahOutbox();
+        }, ms || 8000);
+    }
+
+    async function flushAlfahOutbox() {
+        if (alfahOutboxRunning || !sheetUrl()) return;
+        var list = loadAlfahOutbox();
+        if (!list.length) return;
+        alfahOutboxRunning = true;
+        var failed = false;
+        try {
+            for (var i = 0; i < list.length; i++) {
+                var row = list[i];
+                try {
+                    var saved = await postSheet([row]);
+                    if (saved && saved.ok !== false && ((saved.added || 0) + (saved.skipped || 0) > 0)) {
+                        dropAlfahOutbox([row]);
+                    } else {
+                        failed = true;
+                        break;
+                    }
+                } catch (err) {
+                    failed = true;
+                    break;
+                }
+            }
+        } finally {
+            alfahOutboxRunning = false;
+            if (failed || loadAlfahOutbox().length) scheduleAlfahOutbox(8000);
+        }
     }
 
     function repairSheetWho() {
@@ -2896,14 +2973,8 @@
                 }
                 var sheetIds = {};
                 if (sheetRows.length) {
-                    var went = 'bad';
-                    try {
-                        var saved = await postSheet(sheetRows);
-                        if (saved && saved.ok !== false && ((saved.added || 0) + (saved.skipped || 0) > 0)) went = 'ok';
-                    } catch (sheetError) {
-                        went = 'bad';
-                    }
-                    sheetRows.forEach(function (row) { sheetIds[row.caseId] = went; });
+                    enqueueAlfahOutbox(sheetRows);
+                    sheetRows.forEach(function (row) { sheetIds[row.caseId] = sheetUrl() ? 'ok' : 'bad'; });
                 }
                 await refreshCases();
                 var notes = lines.filter(function (line) { return !/^R-\d+/.test(line); });
@@ -3147,6 +3218,8 @@
         prepare().then(function () {
             if (orderInput.value.trim()) return loadOrder();
         });
+        flushAlfahOutbox();
+        setInterval(function () { if (loadAlfahOutbox().length) flushAlfahOutbox(); }, 10000);
         if (typeof GM_addValueChangeListener === 'function') {
             GM_addValueChangeListener(QUEUE_KEY, function () {
                 state.queue = loadQueue();
