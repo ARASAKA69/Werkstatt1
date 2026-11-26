@@ -1152,123 +1152,143 @@ function alfahFitExtraCols_(sheet, rows) {
 }
 
 function alfahScanMail() {
+  var started = Date.now();
+  var props = PropertiesService.getScriptProperties();
   var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(25000);
+  var openIds = [];
   try {
-    var started = Date.now();
-    var sheet = alfahSheet_();
-    var last = sheet.getLastRow();
-    var count = last >= 3 ? last - 2 : 0;
-    var cases = count ? sheet.getRange(3, 3, count, 1).getValues() : [];
-    var current = count ? sheet.getRange(3, ALFAH_STATUS_COL, count, 2).getValues() : [];
-    var openIds = [];
+    var running = Number(props.getProperty("alfah_mail_running_ms") || 0);
+    if (running && started - running < 300000) return { ok: true, busy: true, updated: 0 };
+    props.setProperty("alfah_mail_running_ms", String(started));
+    var readSheet = alfahSheet_();
+    var readLast = readSheet.getLastRow();
+    var readCount = readLast >= 3 ? readLast - 2 : 0;
+    var readCases = readCount ? readSheet.getRange(3, 3, readCount, 1).getValues() : [];
+    var readCur = readCount ? readSheet.getRange(3, ALFAH_STATUS_COL, readCount, 1).getValues() : [];
     var openSeen = {};
     var i;
-    for (i = 0; i < cases.length; i++) {
-      var openId = String(cases[i][0] || "").toUpperCase().match(/R-\d{4,}/);
+    for (i = 0; i < readCases.length; i++) {
+      var openId = String(readCases[i][0] || "").toUpperCase().match(/R-\d{4,}/);
       if (!openId || openSeen[openId[0]]) continue;
-      var openStatus = String(current[i][0] || "");
+      var openStatus = String(readCur[i][0] || "");
       if (openStatus === "ABGELEHNT" || openStatus === "STORNO") continue;
       openSeen[openId[0]] = true;
       openIds.push(openId[0]);
     }
+  } finally {
+    lock.releaseLock();
+  }
+  try {
     var mail = alfahCollectMail_(openIds, started);
-    var props = PropertiesService.getScriptProperties();
-    if (!count) {
-      props.setProperty(ALFAH_MAIL_KEY, "1");
-      props.setProperty("alfah_mail_last_scan_ms", String(Date.now()));
-      return { ok: true, updated: 0, mails: Object.keys(mail.recs).length };
-    }
-    var mailRich = sheet.getRange(3, ALFAH_LINK_COL, count, 1).getRichTextValues();
-    var searchRich = sheet.getRange(3, ALFAH_SEARCH_COL, count, 1).getRichTextValues();
-    var rowBg = sheet.getRange(3, 1, count, 1).getBackgrounds();
-    var extra = sheet.getRange(3, ALFAH_MAILAT_COL, count, 3);
-    var extraVals = extra.getValues();
-    var extraDisp = extra.getDisplayValues();
-    var extraChanged = false;
     var updated = 0;
     var review = 0;
-    for (i = 0; i < cases.length; i++) {
-      var rowNumber = 3 + i;
-      var id = String(cases[i][0] || "").toUpperCase().match(/R-\d{4,}/);
-      if (!id) continue;
-      var key = id[0];
-      var rec = mail.recs[key];
-      if (rec && rec.lastIn) {
-        var stamp = alfahStampText_(rec.lastIn);
-        if (extraDisp[i][0] !== stamp) {
-          extraVals[i][0] = stamp;
+    var due = 0;
+    var moved = { moved: 0 };
+    var delivered = { moved: 0 };
+    lock.waitLock(25000);
+    try {
+      var sheet = alfahSheet_();
+      var last = sheet.getLastRow();
+      var count = last >= 3 ? last - 2 : 0;
+      if (!count) {
+        props.setProperty(ALFAH_MAIL_KEY, "1");
+        props.setProperty("alfah_mail_last_scan_ms", String(Date.now()));
+        return { ok: true, updated: 0, mails: Object.keys(mail.recs).length };
+      }
+      var cases = sheet.getRange(3, 3, count, 1).getValues();
+      var current = sheet.getRange(3, ALFAH_STATUS_COL, count, 2).getValues();
+      var mailRich = sheet.getRange(3, ALFAH_LINK_COL, count, 1).getRichTextValues();
+      var searchRich = sheet.getRange(3, ALFAH_SEARCH_COL, count, 1).getRichTextValues();
+      var rowBg = sheet.getRange(3, 1, count, 1).getBackgrounds();
+      var extra = sheet.getRange(3, ALFAH_MAILAT_COL, count, 3);
+      var extraVals = extra.getValues();
+      var extraDisp = extra.getDisplayValues();
+      var extraChanged = false;
+      for (i = 0; i < cases.length; i++) {
+        var rowNumber = 3 + i;
+        var id = String(cases[i][0] || "").toUpperCase().match(/R-\d{4,}/);
+        if (!id) continue;
+        var key = id[0];
+        var rec = mail.recs[key];
+        if (rec && rec.lastIn) {
+          var stamp = alfahStampText_(rec.lastIn);
+          if (extraDisp[i][0] !== stamp) {
+            extraVals[i][0] = stamp;
+            extraChanged = true;
+          }
+        } else if (mail.covered[key] && !String(extraDisp[i][0] || "").trim()) {
+          extraVals[i][0] = "keine Mail";
           extraChanged = true;
         }
-      } else if (mail.covered[key] && !String(extraDisp[i][0] || "").trim()) {
-        extraVals[i][0] = "keine Mail";
-        extraChanged = true;
-      }
-      if (rec && rec.ask) {
-        var oldAsk = alfahStampMs_(extraVals[i][1], extraDisp[i][1]);
-        if (rec.ask > oldAsk + 60000) {
-          extraVals[i][1] = alfahStampText_(rec.ask);
+        if (rec && rec.ask) {
+          var oldAsk = alfahStampMs_(extraVals[i][1], extraDisp[i][1]);
+          if (rec.ask > oldAsk + 60000) {
+            extraVals[i][1] = alfahStampText_(rec.ask);
+            extraChanged = true;
+          }
+        }
+        var snippet = rec ? ((rec.last && rec.last.text) || (rec.best && rec.best.text) || "") : "";
+        if (snippet && extraDisp[i][2] !== snippet) {
+          extraVals[i][2] = snippet;
           extraChanged = true;
         }
-      }
-      var snippet = rec ? ((rec.last && rec.last.text) || (rec.best && rec.best.text) || "") : "";
-      if (snippet && extraDisp[i][2] !== snippet) {
-        extraVals[i][2] = snippet;
-        extraChanged = true;
-      }
-      var res = alfahDecide_(rec);
-      if (!res) {
-        if (!alfahSearchCurrent_(searchRich[i][0], key)) alfahPutSearch_(sheet, rowNumber, key, "", alfahSearchColor_(String(current[i][0] || "")));
-        continue;
-      }
-      var paint = alfahStatusPaint_(res.kind);
-      if (!paint) continue;
-      var curStatus = String(current[i][0] || "").trim();
-      var curInfo = String(current[i][1] || "").trim();
-      var curBg = String(rowBg[i][0] || "").toLowerCase();
-      var manualGreen = curInfo === "Alfah System" && alfahIsRueck_(curStatus);
-      if (manualGreen && res.kind !== "RUECK" && res.kind !== "ABGELEHNT" && res.kind !== "STORNO") continue;
-      if (res.kind === "ANTWORT") {
-        var bestPaint = rec.best ? alfahStatusPaint_(rec.best.kind) : null;
-        if (curStatus && curStatus !== paint.text && curStatus !== (bestPaint ? bestPaint.text : "")) continue;
-        review++;
-      }
-      var info = alfahText_(res.detail);
-      var mailUrl = alfahThreadUrl_(res.threadId);
-      if (curStatus === paint.text && curInfo === info && curBg === paint.bg && alfahRichUrl_(mailRich[i][0]) === mailUrl) continue;
-      alfahPaintRow_(sheet, rowNumber, paint, info, mailUrl, alfahSearchUrl_(key));
-      updated++;
-    }
-    if (extraChanged) {
-      var r;
-      var c;
-      for (r = 0; r < extraVals.length; r++) {
-        for (c = 0; c < 3; c++) {
-          var v = extraVals[r][c];
-          if (Object.prototype.toString.call(v) === "[object Date]") extraVals[r][c] = isNaN(v.getTime()) ? "" : alfahStampText_(v.getTime());
+        var res = alfahDecide_(rec);
+        if (!res) {
+          if (!alfahSearchCurrent_(searchRich[i][0], key)) alfahPutSearch_(sheet, rowNumber, key, "", alfahSearchColor_(String(current[i][0] || "")));
+          continue;
         }
-      }
-      extra.setNumberFormat("@");
-      extra.setValues(extraVals);
-    }
-    props.setProperty(ALFAH_MAIL_KEY, "1");
-    props.setProperty("alfah_mail_last_scan_ms", String(Date.now()));
-    var moved = alfahMoveRejected_(sheet);
-    if (!moved.moved) {
-      try {
-        var rej = alfahFindSide_(sheet.getParent(), ALFAH_REJECT_GID, ALFAH_REJECT_TAB);
-        if (rej && (String(rej.getRange(2, ALFAH_SORTED_COL).getValue() || "") !== "Aussortiert" || String(rej.getRange(2, ALFAH_PALLET_COL).getValue() || "") !== "Palette")) {
-          alfahFitRejectCols_(rej);
+        var paint = alfahStatusPaint_(res.kind);
+        if (!paint) continue;
+        var curStatus = String(current[i][0] || "").trim();
+        var curInfo = String(current[i][1] || "").trim();
+        var curBg = String(rowBg[i][0] || "").toLowerCase();
+        var manualGreen = curInfo === "Alfah System" && alfahIsRueck_(curStatus);
+        if (manualGreen && res.kind !== "RUECK" && res.kind !== "ABGELEHNT" && res.kind !== "STORNO") continue;
+        if (res.kind === "ANTWORT") {
+          var bestPaint = rec.best ? alfahStatusPaint_(rec.best.kind) : null;
+          if (curStatus && curStatus !== paint.text && curStatus !== (bestPaint ? bestPaint.text : "")) continue;
+          review++;
         }
-      } catch (errRej) {}
+        var info = alfahText_(res.detail);
+        var mailUrl = alfahThreadUrl_(res.threadId);
+        if (curStatus === paint.text && curInfo === info && curBg === paint.bg && alfahRichUrl_(mailRich[i][0]) === mailUrl) continue;
+        alfahPaintRow_(sheet, rowNumber, paint, info, mailUrl, alfahSearchUrl_(key));
+        updated++;
+      }
+      if (extraChanged) {
+        var r;
+        var c;
+        for (r = 0; r < extraVals.length; r++) {
+          for (c = 0; c < 3; c++) {
+            var v = extraVals[r][c];
+            if (Object.prototype.toString.call(v) === "[object Date]") extraVals[r][c] = isNaN(v.getTime()) ? "" : alfahStampText_(v.getTime());
+          }
+        }
+        extra.setNumberFormat("@");
+        extra.setValues(extraVals);
+      }
+      props.setProperty(ALFAH_MAIL_KEY, "1");
+      props.setProperty("alfah_mail_last_scan_ms", String(Date.now()));
+      moved = alfahMoveRejected_(sheet);
+      if (!moved.moved) {
+        try {
+          var rej = alfahFindSide_(sheet.getParent(), ALFAH_REJECT_GID, ALFAH_REJECT_TAB);
+          if (rej && (String(rej.getRange(2, ALFAH_SORTED_COL).getValue() || "") !== "Aussortiert" || String(rej.getRange(2, ALFAH_PALLET_COL).getValue() || "") !== "Palette")) {
+            alfahFitRejectCols_(rej);
+          }
+        } catch (errRej) {}
+      }
+      delivered = alfahMoveDelivered_(sheet);
+      due = alfahPaintChase_(sheet);
+    } finally {
+      lock.releaseLock();
     }
-    var delivered = alfahMoveDelivered_(sheet);
-    var due = alfahPaintChase_(sheet);
     var oem = null;
     try { oem = alfahSyncOemTeile(); } catch (errOem) { oem = { ok: false, error: String(errOem && errOem.message ? errOem.message : errOem) }; }
     return { ok: true, updated: updated, review: review, due: due, complete: mail.complete, moved: moved.moved, delivered: delivered.moved, mails: Object.keys(mail.recs).length, oem: oem };
   } finally {
-    lock.releaseLock();
+    try { props.deleteProperty("alfah_mail_running_ms"); } catch (errClr) {}
   }
 }
 
