@@ -759,23 +759,30 @@ function processDashboardArchiveFromQueue_(ss, snapshotKey, entryId, queueRowNum
   const opts = {};
   const eid = String(entryId || "").trim();
   const dash = ss.getSheetByName("Dashboard");
+  let existedOnDashboard = false;
   if (dash) {
     const dlo = getDashboardLayout(dash);
     if (eid) {
       const found = findRowByEntryId(dash, dlo.cols.entryId, eid, dlo.dataStartRow);
-      if (found !== -1) opts.dashboardRow = found;
+      if (found !== -1) {
+        opts.dashboardRow = found;
+        existedOnDashboard = true;
+      }
     }
     if (!opts.dashboardRow && queueRowNum >= dlo.dataStartRow && dash.getLastRow() >= queueRowNum) {
       const rowStock = String(dash.getRange(queueRowNum, dlo.cols.stockId).getValue() || "").trim().toUpperCase();
       const rowEid = String(dash.getRange(queueRowNum, dlo.cols.entryId).getValue() || "").trim();
       if (rowStock === String(snapshotKey || "").trim().toUpperCase() && (!eid || !rowEid || rowEid === eid)) {
         opts.dashboardRow = queueRowNum;
+        existedOnDashboard = true;
       }
     }
   }
   const ok = archiveEntry(snapshotKey, eid, Object.assign({}, opts, { skipFlush: true }));
-  if (!ok) clearDashboardArchiveCheckbox_(ss, snapshotKey, eid, opts.dashboardRow || queueRowNum);
-  return ok;
+  if (ok) return true;
+  if (!existedOnDashboard) return true;
+  clearDashboardArchiveCheckbox_(ss, snapshotKey, eid, opts.dashboardRow || queueRowNum);
+  return false;
 }
 
 function withLock(fn, waitMs) {
