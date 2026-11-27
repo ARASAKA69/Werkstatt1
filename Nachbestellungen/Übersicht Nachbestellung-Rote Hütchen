@@ -1760,12 +1760,47 @@ function applyStockIdProtection(sheet, row) {
     protection.setDescription("Nur berechtigte Personen dürfen diese Stock ID ändern");
     protection.removeEditors(protection.getEditors());
     protection.addEditor(owner);
+    protection.addEditor("francesco.berger@auto1.com");
     protection.addEditor("helmut.mirbeth@auto1.com");
     protection.addEditor("bastian.frankhauser@auto1.com");
     protection.addEditor("joerg.eichenseher@auto1.com");
     protection.addEditor("tobias.nehring@auto1.com");
     protection.setWarningOnly(false);
   } catch (err) {}
+}
+
+function fixInputStockIdProtectionsAddEditors() {
+  const ss = getMainSS();
+  if (!ss) return { ok: false, error: "Hauptmappe nicht erreichbar." };
+  const extraEditors = [
+    "francesco.berger@auto1.com",
+    "helmut.mirbeth@auto1.com",
+    "bastian.frankhauser@auto1.com",
+    "joerg.eichenseher@auto1.com",
+    "tobias.nehring@auto1.com"
+  ];
+  const sheetNames = ["Input Exit", "Input Mechanik", "Input Q-Check", "Input Lack"];
+  let updated = 0;
+  let failed = 0;
+  for (let s = 0; s < sheetNames.length; s++) {
+    const sh = ss.getSheetByName(sheetNames[s]);
+    if (!sh) continue;
+    const prots = sh.getProtections(SpreadsheetApp.ProtectionType.RANGE) || [];
+    for (let i = 0; i < prots.length; i++) {
+      const p = prots[i];
+      if (!p.canEdit()) {
+        failed++;
+        continue;
+      }
+      try {
+        p.addEditors(extraEditors);
+        updated++;
+      } catch (e) {
+        failed++;
+      }
+    }
+  }
+  return { ok: true, updated: updated, failed: failed };
 }
 
 function enqueueInputEdit(sheet, name, row) {
