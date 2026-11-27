@@ -441,7 +441,8 @@
       <button type="button" class="btn btn-sm" id="btnCheckProt" title="Blatt-/Bereichsschutz auf allen Tabellen prüfen">🔒 Schutz</button>
     </div>
     <div class="row" style="margin-top:6px;">
-      <button type="button" class="btn btn-archive btn-full" id="btnArchive" disabled>📦 Ausgewählte archivieren (0 Zeilen)</button>
+      <button type="button" class="btn btn-archive grow" id="btnArchive" disabled>📦 Ausgewählte archivieren (0 Zeilen)</button>
+      <button type="button" class="btn btn-stop" id="btnStopArch" style="display:none;">⏹ Stop</button>
     </div>
     <div class="row" id="alreadyFertigRow" style="display:none;margin-top:6px;">
       <button type="button" class="btn btn-sm btn-full" id="btnArchiveFertig">⚡ Bereits "Fertiggestellt" in Input Exit direkt archivieren (0)</button>
@@ -471,7 +472,8 @@
 
   <div class="row" style="margin-bottom:6px;justify-content:space-between;">
     <div class="row">
-      <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Comp + B2A1 wählen</button>
+      <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Comp + B2A1</button>
+      <button type="button" class="btn btn-sm" id="btnSelVisible" title="Wählt nur die aktuell sichtbaren/gefilterten Stock-IDs aus">Nur sichtbare</button>
       <button type="button" class="btn btn-sm" id="btnSelNone">Auswahl leeren</button>
       <button type="button" class="btn btn-sm" id="btnResetCache" title="Zwischengespeicherte Carol-Ergebnisse löschen">Scan-Reset</button>
     </div>
@@ -496,6 +498,7 @@
     activeTab: 'all',
     scanning: false,
     archiving: false,
+    abortArchive: false,
     bridgeAliveAt: 0,
     carolWin: null,
     scanTotal: 0,
@@ -850,6 +853,7 @@
       btnScan.textContent = '🔍 In Carol Exit Check prüfen (' + filtered.length + ')';
     }
     el('btnStop').style.display = state.scanning ? 'inline-flex' : 'none';
+    el('btnStopArch').style.display = state.archiving ? 'inline-flex' : 'none';
     el('btnReload').disabled = state.scanning || state.archiving;
 
     var tabs = el('resultTabs').querySelectorAll('.tab');
@@ -1059,13 +1063,14 @@
     }
     var chunkSize = 20;
     state.archiving = true;
+    state.abortArchive = false;
     state.activePhase = 'arch';
     state.archTotal = targets.length;
     state.archDone = 0;
     state.archBatchIdx = 0;
     state.archBatchCount = Math.ceil(targets.length / chunkSize);
     state.archStartedAt = Date.now();
-    state.lastPhaseText = 'Setze Status → Fertiggestellt & archiviere…';
+    state.lastPhaseText = 'Setze Status → Fertiggestellt / B2A1 & archiviere…';
     updateStatsAndButtons();
 
     var idx = 0;
@@ -1076,6 +1081,17 @@
     var alsoNb = !!el('optAlsoNb').checked;
 
     function runNextChunk() {
+      if (state.abortArchive) {
+        state.archiving = false;
+        state.abortArchive = false;
+        state.activePhase = 'done_arch';
+        state.lastPhaseText = 'Archivierung gestoppt (' + totalExit + ' archiviert)';
+        setBanner('Archivierung manuell gestoppt. Bisher archiviert: ' + totalExit + ' Input Exit + ' + totalNb + ' NB Zeilen.', 'warn');
+        addLog('Archivierung nach Batch ' + state.archBatchIdx + ' gestoppt.');
+        renderList();
+        if (onFinished) onFinished();
+        return;
+      }
       if (idx >= targets.length) {
         state.archiving = false;
         state.archDone = targets.length;
@@ -1286,6 +1302,13 @@
   });
   el('btnScan').addEventListener('click', startScan);
   el('btnStop').addEventListener('click', stopScan);
+  el('btnStopArch').addEventListener('click', function () {
+    state.abortArchive = true;
+    state.lastPhaseText = 'Stoppe nach aktuellem Batch…';
+    setBanner('Stopp angefordert — bricht direkt nach dem aktuellen Batch ab.', 'warn');
+    addLog('Archiv-Stopp angefordert.');
+    updateProgressPanel();
+  });
 
   el('btnArchive').addEventListener('click', function () {
     var sids = Object.keys(state.selected).filter(function (sid) {
@@ -1308,6 +1331,18 @@
       var sid = state.stocks[i].stockId;
       var v = getStockVerdict(sid);
       if (!state.archived[sid] && (v === 'completed' || v === 'cancelled')) state.selected[sid] = true;
+    }
+    renderList();
+  });
+
+  el('btnSelVisible').addEventListener('click', function () {
+    state.selected = {};
+    var filtered = getFilteredStocks();
+    var list = state.activeTab === 'all' ? filtered : filtered.filter(function (s) {
+      return getStockVerdict(s.stockId) === state.activeTab;
+    });
+    for (var i = 0; i < list.length; i++) {
+      if (!state.archived[list[i].stockId]) state.selected[list[i].stockId] = true;
     }
     renderList();
   });
