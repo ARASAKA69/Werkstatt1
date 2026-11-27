@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<style>
+  :root {
+    --bg: #0b1017;
+    --panel: #121923;
+    --panel2: #17212e;
+    --border: #263447;
+    --accent: #00e5b8;
+    --accent2: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --muted: #8b9bb0;
+    --text: #e6edf3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 14px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.38;
+  }
+  .app-shell {
+    max-width: 1120px;
+    margin: 0 auto;
+  }
+  .main-grid {
+    display: grid;
+    grid-template-columns: 380px 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+  @media (max-width: 820px) {
+    body { padding: 10px; font-size: 12.5px; }
+    .main-grid { grid-template-columns: 1fr; }
+  }
+  .hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 11px;
+    background: linear-gradient(135deg, #101b29 0%, #152538 100%);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 8px;
+  }
+  .hdr-title {
+    font-weight: 800;
+    font-size: 13px;
+    letter-spacing: 0.4px;
+    color: var(--accent);
+  }
+  .hdr-sub {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { border-color: rgba(34,197,94,.45); color: #86efac; background: rgba(34,197,94,.12); }
+  .pill.warn { border-color: rgba(245,158,11,.45); color: #fcd34d; background: rgba(245,158,11,.12); }
+  .pill.err { border-color: rgba(239,68,68,.45); color: #fca5a5; background: rgba(239,68,68,.12); }
+  .pill.api { border-color: rgba(56,189,248,.45); color: #7dd3fc; background: rgba(56,189,248,.12); }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 10px;
+    margin-bottom: 8px;
+  }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .stat {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 5px;
+    text-align: center;
+  }
+  .stat-val { font-size: 15px; font-weight: 800; color: var(--text); }
+  .stat-lbl { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  .stat.ok .stat-val { color: var(--ok); }
+  .stat.warn .stat-val { color: var(--warn); }
+  .stat.blue .stat-val { color: var(--accent2); }
+
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 6px; }
+  input[type="text"], input[type="number"], select {
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-size: 12px;
+    outline: none;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    border-color: var(--accent);
+  }
+  .grow { flex: 1; min-width: 90px; }
+
+  .chk-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    cursor: pointer;
+    user-select: none;
+  }
+  .chk-row input { margin-top: 2px; accent-color: var(--accent); }
+
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: opacity .15s, border-color .15s, background .15s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-primary {
+    background: linear-gradient(135deg, #0ea5e9 0%, #00c49f 100%);
+    border-color: transparent;
+    color: #04131c;
+  }
+  .btn-archive {
+    background: linear-gradient(135deg, #16a34a 0%, #22c55e 100%);
+    border-color: transparent;
+    color: #03150a;
+  }
+  .btn-stop {
+    background: rgba(239,68,68,.18);
+    border-color: var(--err);
+    color: #fca5a5;
+  }
+  .btn-sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+  .btn-full { width: 100%; }
+
+  .prog-wrap {
+    height: 7px;
+    background: #0d141d;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-top: 6px;
+  }
+  .prog-bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent2), var(--accent));
+    transition: width .2s ease;
+  }
+  .banner {
+    padding: 7px 9px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: #cbd5e1;
+    margin-bottom: 8px;
+    word-break: break-word;
+  }
+  .banner.ok { border-color: rgba(34,197,94,.45); background: rgba(34,197,94,.1); color: #bbf7d0; }
+  .banner.warn { border-color: rgba(245,158,11,.45); background: rgba(245,158,11,.1); color: #fde68a; }
+  .banner.err { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.1); color: #fecaca; }
+
+  .tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .tab {
+    padding: 4px 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--panel2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .tab.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(0,229,184,.1);
+  }
+
+  .list-wrap {
+    max-height: 560px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #0d131c;
+  }
+  @media (max-width: 820px) {
+    .list-wrap { max-height: 330px; }
+  }
+  .item {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 7px 8px;
+    border-bottom: 1px solid rgba(38,52,71,.65);
+  }
+  .item:last-child { border-bottom: none; }
+  .item.done-arch { opacity: .55; }
+  .item-main { flex: 1; min-width: 0; }
+  .item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+  }
+  .sid-link {
+    color: #7dd3fc;
+    font-weight: 800;
+    font-size: 12.5px;
+    text-decoration: none;
+    letter-spacing: 0.3px;
+  }
+  .sid-link:hover { text-decoration: underline; }
+  .item-meta {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .badge {
+    display: inline-block;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .b-completed { background: rgba(34,197,94,.18); color: #86efac; border: 1px solid rgba(34,197,94,.4); }
+  .b-mixed { background: rgba(245,158,11,.18); color: #fcd34d; border: 1px solid rgba(245,158,11,.45); }
+  .b-active { background: rgba(56,189,248,.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,.4); }
+  .b-notfound { background: rgba(148,163,184,.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,.35); }
+  .b-error { background: rgba(239,68,68,.18); color: #fca5a5; border: 1px solid rgba(239,68,68,.4); }
+  .b-pending { background: rgba(100,116,139,.15); color: #94a3b8; border: 1px solid rgba(100,116,139,.3); }
+  .b-archived { background: rgba(168,85,247,.18); color: #d8b4fe; border: 1px solid rgba(168,85,247,.45); }
+
+  .log-box {
+    max-height: 110px;
+    overflow-y: auto;
+    font-family: Consolas, monospace;
+    font-size: 10.5px;
+    color: #9fb0c5;
+    background: #080c12;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+  }
+  .log-line { margin-bottom: 2px; }
+  .empty { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <div class="hdr">
+    <div>
+      <div class="hdr-title">EXIT CHECK · CAROL ARCHIV</div>
+      <div class="hdr-sub">Standalone Web App · Direkt-Archivierung ohne EventQueue · Status → Fertiggestellt</div>
+    </div>
+    <span class="pill" id="bridgePill">Bridge…</span>
+  </div>
+
+  <div class="banner" id="banner">Lade Einträge aus Input Exit…</div>
+
+  <div class="stats-grid">
+    <div class="stat"><div class="stat-val" id="stUnique">0</div><div class="stat-lbl">Stock-IDs</div></div>
+    <div class="stat ok"><div class="stat-val" id="stCompleted">0</div><div class="stat-lbl">Completed</div></div>
+    <div class="stat warn"><div class="stat-val" id="stMixed">0</div><div class="stat-lbl">Mehrere</div></div>
+    <div class="stat blue"><div class="stat-val" id="stArchived">0</div><div class="stat-lbl">Archiviert</div></div>
+  </div>
+
+  <div class="main-grid">
+  <div class="col-left">
+  <div class="card">
+    <div class="row">
+      <input type="text" id="fltSearch" class="grow" placeholder="Stock-ID oder Grund filtern…">
+      <select id="fltStatus" style="max-width:140px;">
+        <option value="all">Alle Status</option>
+        <option value="not_fertig">Ohne Fertiggestellt</option>
+        <option value="komplett">komplett angeliefert</option>
+        <option value="teilweise">teilweise angeliefert</option>
+        <option value="empty">Leerer Status</option>
+        <option value="already_fertig">Bereits Fertiggestellt</option>
+      </select>
+    </div>
+    <div class="row">
+      <label style="font-size:11px;color:var(--muted);">Min. Alter (Tage):</label>
+      <input type="number" id="fltMinDays" value="0" min="0" max="999" style="width:66px;">
+      <span class="pill api" id="modePill" style="margin-left:auto;display:none;">API</span>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <label class="chk-row">
+        <input type="checkbox" id="optAlsoNb" checked>
+        <span>Zugehörige <b>Nachbestellung</b>-Zeile (per EntryID) auch auf <b>Fertiggestellt</b> setzen &amp; archivieren</span>
+      </label>
+    </div>
+    <div class="row">
+      <label class="chk-row">
+        <input type="checkbox" id="optAutoArchive">
+        <span><b>Auto-Archiv</b>: Alle 25 Completed-Treffer sofort auf Fertiggestellt setzen &amp; wegschieben</span>
+      </label>
+    </div>
+    <div class="row" style="margin-top:9px;">
+      <button type="button" class="btn btn-primary grow" id="btnScan">🔍 In Carol Exit Check prüfen</button>
+      <button type="button" class="btn btn-stop" id="btnStop" style="display:none;">⏹ Stop</button>
+      <button type="button" class="btn btn-sm" id="btnReload" title="Input Exit neu laden">🔄</button>
+    </div>
+    <div class="row" style="margin-top:6px;">
+      <button type="button" class="btn btn-archive btn-full" id="btnArchive" disabled>📦 Ausgewählte archivieren (0 Zeilen)</button>
+    </div>
+    <div class="row" id="alreadyFertigRow" style="display:none;margin-top:6px;">
+      <button type="button" class="btn btn-sm btn-full" id="btnArchiveFertig">⚡ Bereits "Fertiggestellt" in Input Exit direkt archivieren (0)</button>
+    </div>
+    <div class="prog-wrap"><div class="prog-bar" id="progBar"></div></div>
+    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:4px;">
+      <span id="progLeft">Bereit</span>
+      <span id="progRight">0 / 0</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+      <span style="font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;">Protokoll</span>
+      <button type="button" class="btn btn-sm" id="btnClearLog" style="padding:2px 6px;font-size:10px;">Leeren</button>
+    </div>
+    <div class="log-box" id="logBox"></div>
+  </div>
+  </div>
+
+  <div class="col-right">
+  <div class="card" style="margin-bottom:0;">
+  <div class="tabs" id="resultTabs">
+    <div class="tab active" data-tab="all">Alle</div>
+    <div class="tab" data-tab="completed">✅ Completed</div>
+    <div class="tab" data-tab="mixed">⚠️ Mehrere</div>
+    <div class="tab" data-tab="active">🔵 Aktiv</div>
+    <div class="tab" data-tab="not_found">⚪ Nicht gef.</div>
+    <div class="tab" data-tab="pending">⏳ Offen</div>
+  </div>
+
+  <div class="row" style="margin-bottom:6px;justify-content:space-between;">
+    <div class="row">
+      <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Completed wählen</button>
+      <button type="button" class="btn btn-sm" id="btnSelNone">Auswahl leeren</button>
+    </div>
+    <button type="button" class="btn btn-sm" id="btnOpenCarol">Carol Exit Check ↗</button>
+  </div>
+
+  <div class="list-wrap" id="listWrap"><div class="empty">Lade…</div></div>
+  </div>
+  </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var state = {
+    stocks: [],
+    bySid: {},
+    results: {},
+    selected: {},
+    archived: {},
+    handledEvents: {},
+    activeTab: 'all',
+    scanning: false,
+    archiving: false,
+    bridgeAliveAt: 0,
+    carolWin: null,
+    scanTotal: 0,
+    scanDone: 0,
+    archivedRowsTotal: 0,
+    autoArchiveQueue: [],
+    autoArchiveTimer: null,
+    mode: ''
+  };
+
+  function el(id) { return document.getElementById(id); }
+
+  function addLog(msg) {
+    var box = el('logBox');
+    var now = new Date();
+    var ts = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0') + ':' + String(now.getSeconds()).padStart(2, '0');
+    var div = document.createElement('div');
+    div.className = 'log-line';
+    div.textContent = '[' + ts + '] ' + msg;
+    box.appendChild(div);
+    while (box.children.length > 120) box.removeChild(box.firstChild);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setBanner(msg, tone) {
+    var b = el('banner');
+    b.textContent = msg;
+    b.className = 'banner' + (tone ? ' ' + tone : '');
+  }
+
+  function postToBridge(cmd, payload) {
+    var msg = { source: 'exit-archive-hud', cmd: cmd, payload: payload || {} };
+    try { window.postMessage(msg, '*'); } catch (e0) {}
+    try { if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*'); } catch (e) {}
+    try { if (window.top && window.top !== window.parent && window.top !== window) window.top.postMessage(msg, '*'); } catch (e2) {}
+  }
+
+  function updateBridgePill() {
+    var pill = el('bridgePill');
+    var online = (Date.now() - state.bridgeAliveAt) < 15000;
+    if (online) {
+      pill.textContent = '🟢 Carol Bridge OK';
+      pill.className = 'pill ok';
+    } else {
+      pill.textContent = '🟡 Carol Tab nötig';
+      pill.className = 'pill warn';
+    }
+    var mp = el('modePill');
+    if (state.mode) {
+      mp.style.display = 'inline-flex';
+      mp.textContent = state.mode === 'api' ? '⚡ API-Schnellmodus' : (state.mode === 'spa' ? '🧭 SPA-Filter' : '🌐 DOM-Modus');
+    } else {
+      mp.style.display = 'none';
+    }
+  }
+
+  function getFilteredStocks() {
+    var q = String(el('fltSearch').value || '').trim().toLowerCase();
+    var stFlt = el('fltStatus').value;
+    var minDays = Math.max(0, parseInt(el('fltMinDays').value || '0', 10) || 0);
+    var cutoffMs = minDays > 0 ? (Date.now() - minDays * 86400000) : 0;
+
+    return state.stocks.filter(function (s) {
+      if (state.archived[s.stockId]) return false;
+      if (cutoffMs > 0 && s.newestDatumMs > 0 && s.newestDatumMs > cutoffMs) return false;
+      if (q) {
+        var hit = s.stockId.toLowerCase().indexOf(q) !== -1;
+        if (!hit) {
+          for (var i = 0; i < s.rows.length; i++) {
+            if (String(s.rows[i].grund || '').toLowerCase().indexOf(q) !== -1) { hit = true; break; }
+          }
+        }
+        if (!hit) return false;
+      }
+      if (stFlt === 'not_fertig') {
+        if (s.alreadyFertigCount === s.rows.length) return false;
+      } else if (stFlt === 'already_fertig') {
+        if (s.alreadyFertigCount === 0) return false;
+      } else if (stFlt === 'komplett') {
+        var hasK = s.statuses.some(function (x) { return x.toLowerCase().indexOf('komplett') !== -1; });
+        if (!hasK) return false;
+      } else if (stFlt === 'teilweise') {
+        var hasT = s.statuses.some(function (x) { return x.toLowerCase().indexOf('teilweise') !== -1; });
+        if (!hasT) return false;
+      } else if (stFlt === 'empty') {
+        var hasE = s.rows.some(function (r) { return !r.status; });
+        if (!hasE) return false;
+      }
+      return true;
+    });
+  }
+
+  function getStockVerdict(sid) {
+    if (state.archived[sid]) return 'archived';
+    var r = state.results[sid];
+    return r ? r.verdict : 'pending';
+  }
+
+  function updateStatsAndButtons() {
+    var filtered = getFilteredStocks();
+    var cComp = 0;
+    var cMix = 0;
+    var cAct = 0;
+    var cNf = 0;
+    var cPend = 0;
+    var alreadyFertigTotal = 0;
+
+    for (var i = 0; i < state.stocks.length; i++) {
+      var s = state.stocks[i];
+      if (!state.archived[s.stockId]) alreadyFertigTotal += s.alreadyFertigCount;
+      var v = getStockVerdict(s.stockId);
+      if (v === 'completed') cComp++;
+      else if (v === 'mixed') cMix++;
+      else if (v === 'active') cAct++;
+      else if (v === 'not_found') cNf++;
+      else if (v === 'pending') cPend++;
+    }
+
+    el('stUnique').textContent = String(filtered.length);
+    el('stCompleted').textContent = String(cComp);
+    el('stMixed').textContent = String(cMix);
+    el('stArchived').textContent = String(state.archivedRowsTotal);
+
+    var selRowCount = 0;
+    var selStockCount = 0;
+    Object.keys(state.selected).forEach(function (sid) {
+      if (!state.selected[sid] || state.archived[sid]) return;
+      var grp = state.bySid[sid];
+      if (!grp) return;
+      selStockCount++;
+      selRowCount += grp.rows.length;
+    });
+
+    var btnArch = el('btnArchive');
+    btnArch.disabled = state.archiving || selRowCount === 0;
+    btnArch.textContent = state.archiving
+      ? '⏳ Archiviere…'
+      : ('📦 Ausgewählte auf Fertiggestellt & archivieren (' + selRowCount + ' Zeilen / ' + selStockCount + ' IDs)');
+
+    var fertRow = el('alreadyFertigRow');
+    var fertBtn = el('btnArchiveFertig');
+    if (alreadyFertigTotal > 0) {
+      fertRow.style.display = 'flex';
+      fertBtn.disabled = state.archiving;
+      fertBtn.textContent = '⚡ Bereits "Fertiggestellt" in Input Exit direkt archivieren (' + alreadyFertigTotal + ' Zeilen)';
+    } else {
+      fertRow.style.display = 'none';
+    }
+
+    el('btnScan').disabled = state.scanning || state.archiving || filtered.length === 0;
+    el('btnStop').style.display = state.scanning ? 'inline-flex' : 'none';
+    el('btnReload').disabled = state.scanning || state.archiving;
+
+    var tabs = el('resultTabs').querySelectorAll('.tab');
+    for (var t = 0; t < tabs.length; t++) {
+      var key = tabs[t].getAttribute('data-tab');
+      if (key === 'all') tabs[t].textContent = 'Alle (' + state.stocks.length + ')';
+      else if (key === 'completed') tabs[t].textContent = '✅ Comp (' + cComp + ')';
+      else if (key === 'mixed') tabs[t].textContent = '⚠️ Mehrf (' + cMix + ')';
+      else if (key === 'active') tabs[t].textContent = '🔵 Aktiv (' + cAct + ')';
+      else if (key === 'not_found') tabs[t].textContent = '⚪ 0 Trf (' + cNf + ')';
+      else if (key === 'pending') tabs[t].textContent = '⏳ Offen (' + cPend + ')';
+    }
+
+    var pct = state.scanTotal > 0 ? Math.min(100, Math.round((state.scanDone / state.scanTotal) * 100)) : 0;
+    el('progBar').style.width = pct + '%';
+    el('progRight').textContent = state.scanDone + ' / ' + state.scanTotal;
+  }
+
+  function badgeHtml(sid) {
+    if (state.archived[sid]) return '<span class="badge b-archived">Archiviert</span>';
+    var r = state.results[sid];
+    if (!r) return '<span class="badge b-pending">Offen</span>';
+    if (r.verdict === 'completed') return '<span class="badge b-completed">Completed (' + r.completedCount + '/' + r.totalCount + ')</span>';
+    if (r.verdict === 'mixed') return '<span class="badge b-mixed">Mehrere (' + r.completedCount + '/' + r.totalCount + ' Comp)</span>';
+    if (r.verdict === 'active') return '<span class="badge b-active">' + escapeHtml(r.statusText || 'Aktiv') + '</span>';
+    if (r.verdict === 'not_found') return '<span class="badge b-notfound">0 Treffer</span>';
+    return '<span class="badge b-error">' + escapeHtml(r.message || 'Fehler') + '</span>';
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderList() {
+    updateStatsAndButtons();
+    var wrap = el('listWrap');
+    var baseList = state.activeTab === 'all' ? state.stocks : state.stocks.filter(function (s) {
+      return getStockVerdict(s.stockId) === state.activeTab;
+    });
+    var q = String(el('fltSearch').value || '').trim().toLowerCase();
+    var visible = baseList.filter(function (s) {
+      if (!q) return true;
+      if (s.stockId.toLowerCase().indexOf(q) !== -1) return true;
+      return s.rows.some(function (r) { return String(r.grund || '').toLowerCase().indexOf(q) !== -1; });
+    });
+
+    if (!visible.length) {
+      wrap.innerHTML = '<div class="empty">Keine Einträge in dieser Ansicht.</div>';
+      return;
+    }
+
+    var slice = visible.slice(0, 250);
+    var html = [];
+    for (var i = 0; i < slice.length; i++) {
+      var s = slice[i];
+      var sid = s.stockId;
+      var isArch = !!state.archived[sid];
+      var checked = !isArch && !!state.selected[sid];
+      var r = state.results[sid];
+      var carolUrl = 'https://carol.autohero.com/en-GB/exit-check/entries?vs=' + encodeURIComponent(sid);
+      var stSummary = s.statuses.length ? s.statuses.join(', ') : '(Status leer)';
+      var rowBadge = s.rows.length > 1 ? (' · <b>' + s.rows.length + ' Zeilen</b>') : '';
+      var extraInfo = r && r.orderDate ? (' · Order: ' + escapeHtml(r.orderDate)) : '';
+      var firstGrund = s.rows[0] && s.rows[0].grund ? s.rows[0].grund : '';
+
+      html.push(
+        '<div class="item' + (isArch ? ' done-arch' : '') + '">' +
+          '<input type="checkbox" class="item-chk" data-sid="' + escapeHtml(sid) + '"' + (checked ? ' checked' : '') + (isArch ? ' disabled' : '') + '>' +
+          '<div class="item-main">' +
+            '<div class="item-top">' +
+              '<a class="sid-link" href="' + carolUrl + '" target="_blank" rel="noopener">' + escapeHtml(sid) + '</a>' +
+              badgeHtml(sid) +
+            '</div>' +
+            '<div class="item-meta">' + escapeHtml(s.oldestDatum || '-') + ' · ' + escapeHtml(stSummary) + rowBadge + extraInfo + '</div>' +
+            (firstGrund ? '<div class="item-meta">' + escapeHtml(firstGrund) + '</div>' : '') +
+          '</div>' +
+        '</div>'
+      );
+    }
+    if (visible.length > 250) {
+      html.push('<div class="empty">Zeige 250 von ' + visible.length + ' Stock-IDs (alle werden beim Prüfen &amp; Archivieren berücksichtigt).</div>');
+    }
+    wrap.innerHTML = html.join('');
+
+    var chks = wrap.querySelectorAll('.item-chk');
+    for (var c = 0; c < chks.length; c++) {
+      chks[c].addEventListener('change', function () {
+        var sid = this.getAttribute('data-sid');
+        if (this.checked) state.selected[sid] = true;
+        else delete state.selected[sid];
+        updateStatsAndButtons();
+      });
+    }
+  }
+
+  function loadInputExit() {
+    setBanner('Lade Input Exit…', '');
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res || !res.ok) {
+          setBanner('Fehler: ' + ((res && res.error) || 'Unbekannt'), 'err');
+          addLog('Ladefehler: ' + ((res && res.error) || 'Unbekannt'));
+          return;
+        }
+        state.stocks = res.stocks || [];
+        state.bySid = {};
+        state.archived = {};
+        state.selected = {};
+        for (var i = 0; i < state.stocks.length; i++) {
+          var s = state.stocks[i];
+          state.bySid[s.stockId] = s;
+          if (state.results[s.stockId] && state.results[s.stockId].verdict === 'completed') {
+            state.selected[s.stockId] = true;
+          }
+        }
+        setBanner('Geladen: ' + res.totalRows + ' Zeilen (' + res.uniqueStocks + ' eindeutige Stock-IDs) in Input Exit.', 'ok');
+        addLog('Input Exit geladen: ' + res.totalRows + ' Zeilen / ' + res.uniqueStocks + ' Stock-IDs.');
+        renderList();
+      })
+      .withFailureHandler(function (err) {
+        setBanner('Fehler beim Laden: ' + (err && err.message ? err.message : err), 'err');
+      })
+      .exitArchLoadInputExit();
+  }
+
+  function startScan() {
+    var list = getFilteredStocks();
+    if (!list.length) {
+      setBanner('Keine Stock-IDs zum Prüfen im aktuellen Filter.', 'warn');
+      return;
+    }
+    var jobs = list.map(function (s) {
+      return {
+        stockId: s.stockId,
+        oldestDatum: s.oldestDatum || '',
+        rowCount: s.rows.length
+      };
+    });
+
+    state.scanning = true;
+    state.scanTotal = jobs.length;
+    state.scanDone = 0;
+    state.handledEvents = {};
+    state.autoArchiveQueue = [];
+    var runId = 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    el('progLeft').textContent = 'Starte Carol Exit Check Prüfung…';
+    setBanner('Prüfe ' + jobs.length + ' Stock-IDs in Carol Exit Check…', '');
+    addLog('Starte Exit-Check-Prüfung für ' + jobs.length + ' Stock-IDs.');
+    updateStatsAndButtons();
+
+    postToBridge('enqueue_exit_jobs', { runId: runId, jobs: jobs });
+
+    var bridgeOnline = (Date.now() - state.bridgeAliveAt) < 15000;
+    if (!bridgeOnline) {
+      var firstUrl = 'https://carol.autohero.com/en-GB/exit-check/entries?vs=' + encodeURIComponent(jobs[0].stockId) + '&exit_arch_worker=1';
+      try {
+        state.carolWin = window.open(firstUrl, 'carolExitArchiveWorker');
+      } catch (e) {}
+    }
+
+    setTimeout(function () {
+      if (state.scanning) postToBridge('enqueue_exit_jobs', { runId: runId, jobs: jobs });
+    }, 1000);
+  }
+
+  function stopScan() {
+    state.scanning = false;
+    postToBridge('stop_exit_jobs', {});
+    el('progLeft').textContent = 'Gestoppt';
+    setBanner('Prüfung gestoppt. Bereits gefundene Completed-Treffer können archiviert werden.', 'warn');
+    addLog('Prüfung manuell gestoppt.');
+    updateStatsAndButtons();
+  }
+
+  function buildTargetsForStockIds(stockIds, onlyAlreadyFertig) {
+    var targets = [];
+    for (var i = 0; i < stockIds.length; i++) {
+      var sid = stockIds[i];
+      if (state.archived[sid]) continue;
+      var grp = state.bySid[sid];
+      if (!grp) continue;
+      for (var r = 0; r < grp.rows.length; r++) {
+        var row = grp.rows[r];
+        if (onlyAlreadyFertig && !row.alreadyFertig) continue;
+        targets.push({
+          stockId: sid,
+          entryId: row.entryId || '',
+          sig: row.sig || ''
+        });
+      }
+    }
+    return targets;
+  }
+
+  function archiveStockIdsInChunks(stockIds, onlyAlreadyFertig, onFinished) {
+    var targets = buildTargetsForStockIds(stockIds, onlyAlreadyFertig);
+    if (!targets.length) {
+      if (onFinished) onFinished();
+      return;
+    }
+    state.archiving = true;
+    updateStatsAndButtons();
+
+    var chunkSize = 35;
+    var idx = 0;
+    var totalExit = 0;
+    var totalNb = 0;
+    var alsoNb = !!el('optAlsoNb').checked;
+
+    function runNextChunk() {
+      if (idx >= targets.length) {
+        state.archiving = false;
+        setBanner('Archiviert: ' + totalExit + ' Input Exit Zeilen (Status → Fertiggestellt)' + (totalNb ? ' + ' + totalNb + ' Nachbestellung Zeilen' : '') + ' · ohne EventQueue.', 'ok');
+        addLog('Archivierung fertig: Input Exit=' + totalExit + ', NB=' + totalNb + '.');
+        renderList();
+        if (onFinished) onFinished();
+        return;
+      }
+      var chunk = targets.slice(idx, idx + chunkSize);
+      idx += chunk.length;
+      el('progLeft').textContent = 'Archiviere Batch (' + Math.min(idx, targets.length) + '/' + targets.length + ')…';
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          if (!res || !res.ok) {
+            state.archiving = false;
+            var msg = (res && res.error) || 'Unbekannter Archiv-Fehler';
+            setBanner('Archiv-Fehler: ' + msg, 'err');
+            addLog('Archiv-Fehler: ' + msg);
+            renderList();
+            if (onFinished) onFinished();
+            return;
+          }
+          totalExit += res.exitMoved || 0;
+          totalNb += res.nbMoved || 0;
+          state.archivedRowsTotal += res.exitMoved || 0;
+          var doneSids = res.archivedStockIds || [];
+          for (var k = 0; k < doneSids.length; k++) {
+            state.archived[doneSids[k]] = true;
+            delete state.selected[doneSids[k]];
+          }
+          renderList();
+          runNextChunk();
+        })
+        .withFailureHandler(function (err) {
+          state.archiving = false;
+          var msg = err && err.message ? err.message : String(err);
+          setBanner('Archiv-Fehler: ' + msg, 'err');
+          addLog('Archiv-Fehler: ' + msg);
+          renderList();
+          if (onFinished) onFinished();
+        })
+        .exitArchArchiveBatch({ targets: chunk, alsoArchiveNb: alsoNb });
+    }
+
+    runNextChunk();
+  }
+
+  function flushAutoArchiveIfNeeded(force) {
+    if (!el('optAutoArchive').checked) return;
+    if (state.archiving) return;
+    if (!state.autoArchiveQueue.length) return;
+    if (!force && state.autoArchiveQueue.length < 25) return;
+    var batch = state.autoArchiveQueue.splice(0, 35);
+    addLog('Auto-Archiv: verschiebe ' + batch.length + ' Completed Stock-IDs…');
+    archiveStockIdsInChunks(batch, false, function () {
+      if (state.autoArchiveQueue.length >= 25 || (!state.scanning && state.autoArchiveQueue.length > 0)) {
+        flushAutoArchiveIfNeeded(true);
+      }
+    });
+  }
+
+  window.addEventListener('message', function (ev) {
+    var d = ev && ev.data;
+    if (!d || d.source !== 'carol-exit-archive-bridge') return;
+
+    if (d.type === 'heartbeat') {
+      state.bridgeAliveAt = Date.now();
+      if (d.mode) state.mode = d.mode;
+      updateBridgePill();
+      return;
+    }
+
+    if (d.type === 'state') {
+      state.bridgeAliveAt = Date.now();
+      if (d.mode) state.mode = d.mode;
+      if (d.stepText) el('progLeft').textContent = d.stepText;
+      if (d.done && state.scanning) {
+        state.scanning = false;
+        setBanner('Prüfung abgeschlossen: ' + state.scanDone + ' Stock-IDs geprüft.', 'ok');
+        addLog('Carol Exit Check Prüfung abgeschlossen.');
+        flushAutoArchiveIfNeeded(true);
+        renderList();
+      }
+      updateBridgePill();
+      updateStatsAndButtons();
+      return;
+    }
+
+    if (d.type === 'item_result') {
+      state.bridgeAliveAt = Date.now();
+      if (d.mode) state.mode = d.mode;
+      var evId = d.eventId || (d.stockId + '_' + d.ts);
+      if (state.handledEvents[evId]) return;
+      state.handledEvents[evId] = true;
+
+      var sid = String(d.stockId || '').toUpperCase().trim();
+      if (!sid) return;
+
+      var isNewResult = !state.results[sid];
+      state.results[sid] = {
+        verdict: d.verdict || 'error',
+        completedCount: d.completedCount || 0,
+        totalCount: d.totalCount || 0,
+        statusText: d.statusText || '',
+        orderDate: d.orderDate || '',
+        message: d.message || ''
+      };
+      if (isNewResult && state.scanning) state.scanDone++;
+
+      if (d.verdict === 'completed' && !state.archived[sid]) {
+        state.selected[sid] = true;
+        if (el('optAutoArchive').checked && state.autoArchiveQueue.indexOf(sid) === -1) {
+          state.autoArchiveQueue.push(sid);
+          flushAutoArchiveIfNeeded(false);
+        }
+      }
+
+      if (d.verdict === 'mixed') {
+        addLog('⚠️ ' + sid + ': Mehrere Exit Checks (' + d.completedCount + '/' + d.totalCount + ' Completed) — manuell prüfen.');
+      } else if (d.verdict === 'error') {
+        addLog('🔴 ' + sid + ': ' + (d.message || 'Fehler'));
+      }
+
+      if (state.scanning && state.scanTotal > 0 && state.scanDone >= state.scanTotal) {
+        state.scanning = false;
+        el('progLeft').textContent = 'Prüfung fertig';
+        setBanner('Alle ' + state.scanDone + ' Stock-IDs geprüft!', 'ok');
+        addLog('Alle ' + state.scanDone + ' Stock-IDs geprüft.');
+        flushAutoArchiveIfNeeded(true);
+      }
+
+      updateBridgePill();
+      renderList();
+    }
+  });
+
+  el('btnReload').addEventListener('click', loadInputExit);
+  el('btnScan').addEventListener('click', startScan);
+  el('btnStop').addEventListener('click', stopScan);
+
+  el('btnArchive').addEventListener('click', function () {
+    var sids = Object.keys(state.selected).filter(function (sid) {
+      return state.selected[sid] && !state.archived[sid];
+    });
+    if (!sids.length) return;
+    archiveStockIdsInChunks(sids, false);
+  });
+
+  el('btnArchiveFertig').addEventListener('click', function () {
+    var sids = state.stocks
+      .filter(function (s) { return !state.archived[s.stockId] && s.alreadyFertigCount > 0; })
+      .map(function (s) { return s.stockId; });
+    if (!sids.length) return;
+    archiveStockIdsInChunks(sids, true);
+  });
+
+  el('btnSelCompleted').addEventListener('click', function () {
+    for (var i = 0; i < state.stocks.length; i++) {
+      var sid = state.stocks[i].stockId;
+      if (!state.archived[sid] && getStockVerdict(sid) === 'completed') state.selected[sid] = true;
+    }
+    renderList();
+  });
+
+  el('btnSelNone').addEventListener('click', function () {
+    state.selected = {};
+    renderList();
+  });
+
+  el('btnOpenCarol').addEventListener('click', function () {
+    window.open('https://carol.autohero.com/en-GB/exit-check/entries?exit_arch_worker=1', 'carolExitArchiveWorker');
+  });
+
+  el('btnClearLog').addEventListener('click', function () {
+    el('logBox').innerHTML = '';
+  });
+
+  el('fltSearch').addEventListener('input', renderList);
+  el('fltStatus').addEventListener('change', renderList);
+  el('fltMinDays').addEventListener('input', renderList);
+
+  var tabs = el('resultTabs').querySelectorAll('.tab');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].addEventListener('click', function () {
+      for (var j = 0; j < tabs.length; j++) tabs[j].classList.remove('active');
+      this.classList.add('active');
+      state.activeTab = this.getAttribute('data-tab');
+      renderList();
+    });
+  }
+
+  setInterval(function () {
+    postToBridge('ping', {});
+    updateBridgePill();
+  }, 2000);
+
+  postToBridge('ping', {});
+  loadInputExit();
+})();
+</script>
+</body>
+</html>

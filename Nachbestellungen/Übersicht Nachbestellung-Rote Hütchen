@@ -2522,8 +2522,6 @@ function deleteEverywhere(key, entryId) {
     return;
   }
 
-  try { uxNbStockIdLoeschungFuerWiederherstellungSpeichern_(ss, targetId, targetKey); } catch (eSnap) {}
-
   try {
     const dashboard = ss.getSheetByName("Dashboard");
     if (dashboard) {
@@ -3969,22 +3967,6 @@ function onOpen() {
   try {
     ensureCleanupNachbestellungStatusDateTrigger_();
   } catch (e0d) {}
-  try {
-    if (typeof uxBaseMenueEinrichten === "function") {
-      uxBaseMenueEinrichten();
-      return;
-    }
-  } catch (e) {}
-  try {
-    SpreadsheetApp.getUi()
-      .createMenu("Nachbestellung")
-      .addItem("Control Center...", "uxBaseDialogControlCenterOeffnen")
-      .addToUi();
-  } catch (e2) {
-    try {
-      Logger.log("onOpen: " + e2);
-    } catch (e3) {}
-  }
 }
 
 function runCleanupDashboardOfInputExitForUi() {
