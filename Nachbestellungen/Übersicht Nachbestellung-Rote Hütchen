@@ -409,6 +409,7 @@ var UI_SYNC_LOCK_WAIT_MS = 120000;
 var MAX_EVENTS_PER_RUN = 3;
 var QUEUE_TIME_BUDGET_MS = 240000;
 var QUEUE_EVENTS_PER_CYCLE = 25;
+var ARCHIVE_BATCH_CHUNK_SIZE = 40;
 var RECONCILE_GUARD_MS = 8000;
 var EVENT_QUEUE_TRIM_AT = 1000;
 var EVENT_QUEUE_KEEP = 500;
@@ -571,9 +572,8 @@ function getPendingDashboardArchiveKeys_(queue) {
   if (!queue) return { byEid: byEid, byStock: byStock };
   const last = queue.getLastRow();
   if (last < 2) return { byEid: byEid, byStock: byStock };
-  const scanFrom = Math.max(2, last - 199);
-  const numRows = last - scanFrom + 1;
-  const data = queue.getRange(scanFrom, 1, numRows, 9).getValues();
+  const numRows = last - 1;
+  const data = queue.getRange(2, 1, numRows, 9).getValues();
   for (let i = 0; i < data.length; i++) {
     const st = String(data[i][6] || "").trim();
     if (st !== "NEW") continue;
@@ -1349,11 +1349,17 @@ function onEdit(e) {
       }
       if (items.length) {
         const ss = getMainSS();
-        enqueueDashboardArchiveBatch_(ss, items);
-        try {
-          processQueue();
-        } catch (ePQ) {
-          try { logDebug("Dashboard archive processQueue error: " + ePQ); } catch (eLog) {}
+        if (ss) {
+          const lock = LockService.getScriptLock();
+          if (lock.tryLock(3000)) {
+            try {
+              processCheckedDashboardArchives_(ss, Date.now() + 18000, 15);
+            } catch (eArch) {
+              try { logDebug("Dashboard archive onEdit error: " + eArch); } catch (eLog) {}
+            } finally {
+              try { lock.releaseLock(); } catch (eRel) {}
+            }
+          }
         }
         return;
       }
@@ -1961,23 +1967,30 @@ function processQueue() {
     processPendingTageslisteArchives_();
   } catch (e) {}
   const runStartTime = Date.now();
+  const deadlineMs = runStartTime + QUEUE_TIME_BUDGET_MS;
   const tagesState = createLazyTageslisteMap_(null);
+  const archLock = LockService.getScriptLock();
+  if (archLock.tryLock(QUEUE_LOCK_WAIT_MS)) {
+    try {
+      const ssArch = getMainSS();
+      if (ssArch) processCheckedDashboardArchives_(ssArch, deadlineMs, ARCHIVE_BATCH_CHUNK_SIZE);
+    } finally {
+      try { archLock.releaseLock(); } catch (e) {}
+    }
+  }
   const MAX_LOCK_CYCLES = 40;
   for (let k = 0; k < MAX_LOCK_CYCLES; k++) {
+    if (Date.now() > deadlineMs) break;
     const lock = LockService.getScriptLock();
     if (!lock.tryLock(QUEUE_LOCK_WAIT_MS)) return;
     let processed = 0;
     try {
-      if (k === 0) {
-        const ssCheck = getMainSS();
-        if (ssCheck) enqueueCheckedDashboardArchives_(ssCheck);
-      }
       processed = runQueueProcessor(tagesState, runStartTime) || 0;
     } finally {
       try { lock.releaseLock(); } catch (e) {}
     }
     if (processed === 0) break;
-    if (Date.now() - runStartTime > QUEUE_TIME_BUDGET_MS) break;
+    if (Date.now() > deadlineMs) break;
     Utilities.sleep(150);
   }
   try {
@@ -1991,6 +2004,22 @@ function processQueue() {
       }
     }
   } catch (e) {}
+}
+
+function getDashboardActiveEntryIdSet_(dashboard) {
+  const set = {};
+  if (!dashboard) return set;
+  const dlo = getDashboardLayout(dashboard);
+  const last = dashboard.getLastRow();
+  if (last < dlo.dataStartRow) return set;
+  const eidCol = dlo.cols.entryId;
+  if (!eidCol || eidCol > dashboard.getMaxColumns()) return set;
+  const vals = dashboard.getRange(dlo.dataStartRow, eidCol, last - dlo.dataStartRow + 1, 1).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    const eid = String(vals[i][0] || "").trim();
+    if (eid) set[eid] = true;
+  }
+  return set;
 }
 
 function runQueueProcessor(tagesMapOrState, runStartTime) {
@@ -2030,6 +2059,18 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
     latestIdxByKey[dedupKey] = i;
   }
 
+  let dashEidSet = null;
+  let statusDirty = false;
+  const statusCol = new Array(data.length - 1);
+  for (let s = 1; s < data.length; s++) statusCol[s - 1] = [data[s][6]];
+  const flushSkippedStatuses = function () {
+    if (!statusDirty) return;
+    try {
+      queue.getRange(2, 7, statusCol.length, 1).setValues(statusCol);
+      statusDirty = false;
+    } catch (eSt) {}
+  };
+
   let processedCount = 0;
   for (let i = 1; i < data.length; i++) {
     if (!isRunnableQueueRow(data[i])) continue;
@@ -2038,11 +2079,24 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
     const dedupKey = eventQueueDedupKey_(data[i]);
 
     if (latestIdxByKey[dedupKey] !== i) {
-      queue.getRange(i + 1, 7).setValue("SKIPPED");
+      statusCol[i - 1] = ["SKIPPED"];
+      statusDirty = true;
       continue;
     }
 
+    const preAction = String(data[i][3] || "").trim();
+    if (preAction === "ARCHIVE") {
+      if (dashEidSet === null) dashEidSet = getDashboardActiveEntryIdSet_(dashboard);
+      const archEid = String(entryId || "").trim();
+      if (archEid && !dashEidSet[archEid]) {
+        statusCol[i - 1] = ["DONE"];
+        statusDirty = true;
+        continue;
+      }
+    }
+
     if (Date.now() - runStartTime > QUEUE_TIME_BUDGET_MS) {
+      flushSkippedStatuses();
       logDebug("runQueueProcessor: Zeit-Budget erreicht, Rest beim nächsten Lauf");
       break;
     }
@@ -2050,7 +2104,6 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
       break;
     }
 
-    const preAction = String(data[i][3] || "").trim();
     const preSheetName = String(data[i][1] || "").trim();
     const preCode = String(data[i][7] || "").trim();
     const needsTages = preAction !== "DELETE" && preAction !== "ARCHIVE" && preSheetName !== "Input Exit" && preCode !== "EX";
@@ -2058,7 +2111,9 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
       continue;
     }
 
+    flushSkippedStatuses();
     queue.getRange(i + 1, 7).setValue("PROCESSING");
+    statusCol[i - 1] = ["PROCESSING"];
 
     setLogUser(data[i][9] || "");
 
@@ -2071,19 +2126,24 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
 
       if (!effectiveEntryId && !snapshotKey) {
         queue.getRange(i + 1, 7).setValue("DONE");
+        statusCol[i - 1] = ["DONE"];
         continue;
       }
 
       if (action === "DELETE") {
         deleteEverywhere(snapshotKey, effectiveEntryId);
         queue.getRange(i + 1, 7).setValue("DONE");
+        statusCol[i - 1] = ["DONE"];
         continue;
       }
 
       if (action === "ARCHIVE") {
         const queueRowNum = parseInt(data[i][2], 10) || 0;
         const ok = processDashboardArchiveFromQueue_(ss, snapshotKey, effectiveEntryId, queueRowNum);
-        queue.getRange(i + 1, 7).setValue(ok ? "DONE" : "ERROR: archive failed");
+        const stVal = ok ? "DONE" : "ERROR: archive failed";
+        queue.getRange(i + 1, 7).setValue(stVal);
+        statusCol[i - 1] = [stVal];
+        if (ok && dashEidSet && effectiveEntryId) delete dashEidSet[String(effectiveEntryId).trim()];
         continue;
       }
 
@@ -2217,13 +2277,17 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
       applyNachbestellungState(nbSheet, liveKey, rowData, effectiveEntryId);
 
       queue.getRange(i + 1, 7).setValue("DONE");
+      statusCol[i - 1] = ["DONE"];
     } catch (err) {
-      queue.getRange(i + 1, 7).setValue("ERROR: " + (err && err.message ? err.message : err));
+      const errSt = "ERROR: " + (err && err.message ? err.message : err);
+      queue.getRange(i + 1, 7).setValue(errSt);
+      statusCol[i - 1] = [errSt];
     } finally {
       setLogUser("");
       processedCount++;
     }
   }
+  flushSkippedStatuses();
   if (processedCount > 0) {
     try { SpreadsheetApp.flush(); } catch (eFl) {}
   }
@@ -2597,8 +2661,11 @@ function archiveCopyFormattedRowToBottom(sheet, srcRow, archive, colCount) {
 var PENDING_TAGESLISTE_ARCHIVE_PROP = "pendingTageslisteArchives";
 
 function enqueueTageslisteArchive_(stockId) {
-  const id = String(stockId || "").trim().toUpperCase();
-  if (!id) return;
+  enqueueTageslisteArchiveBatch_([stockId]);
+}
+
+function enqueueTageslisteArchiveBatch_(stockIds) {
+  if (!stockIds || !stockIds.length) return;
   const props = PropertiesService.getScriptProperties();
   let list = [];
   try {
@@ -2607,11 +2674,20 @@ function enqueueTageslisteArchive_(stockId) {
   } catch (e) {
     list = [];
   }
-  if (list.indexOf(id) === -1) list.push(id);
-  props.setProperty(PENDING_TAGESLISTE_ARCHIVE_PROP, JSON.stringify(list));
+  const seen = {};
+  for (let i = 0; i < list.length; i++) seen[String(list[i]).trim().toUpperCase()] = true;
+  let added = false;
+  for (let j = 0; j < stockIds.length; j++) {
+    const id = String(stockIds[j] || "").trim().toUpperCase();
+    if (!id || seen[id]) continue;
+    seen[id] = true;
+    list.push(id);
+    added = true;
+  }
+  if (added) props.setProperty(PENDING_TAGESLISTE_ARCHIVE_PROP, JSON.stringify(list));
 }
 
-function processPendingTageslisteArchives_() {
+function processPendingTageslisteArchives_(maxMs) {
   const props = PropertiesService.getScriptProperties();
   let list = [];
   try {
@@ -2621,18 +2697,49 @@ function processPendingTageslisteArchives_() {
     list = [];
   }
   if (!list.length) return 0;
-  const remaining = [];
-  let done = 0;
+  const deadline = Date.now() + (maxMs > 0 ? maxMs : 25000);
+  const targetSet = {};
   for (let i = 0; i < list.length; i++) {
-    try {
-      archiveTageslisteForStock_(list[i]);
-      done++;
-    } catch (e) {
-      remaining.push(list[i]);
+    const id = String(list[i] || "").trim().toUpperCase();
+    if (id) targetSet[id] = true;
+  }
+  const source = SpreadsheetApp.openById(SOURCE_ID);
+  const orig = source.getSheetByName("Tagesliste");
+  if (!orig) {
+    props.setProperty(PENDING_TAGESLISTE_ARCHIVE_PROP, "[]");
+    return list.length;
+  }
+  let archive = source.getSheetByName("Tagesliste_Archiv");
+  if (!archive) {
+    archive = source.insertSheet("Tagesliste_Archiv");
+    if (orig.getLastColumn() > 0) {
+      const w = orig.getLastColumn();
+      ensureArchiveSheetColumns_(archive, w);
+      orig.getRange(1, 1, 1, w).copyTo(archive.getRange(1, 1, 1, w));
     }
   }
-  props.setProperty(PENDING_TAGESLISTE_ARCHIVE_PROP, JSON.stringify(remaining));
-  return done;
+  const last = orig.getLastRow();
+  if (last >= 2) {
+    const width = Math.max(1, orig.getLastColumn());
+    ensureArchiveSheetColumns_(archive, width);
+    const keys = orig.getRange(2, 5, last - 1, 1).getValues();
+    const matchedRows = [];
+    for (let r = 0; r < keys.length; r++) {
+      const k = String(keys[r][0] != null ? keys[r][0] : "").trim().toUpperCase();
+      if (k && targetSet[k]) matchedRows.push(2 + r);
+    }
+    const blocks = buildContiguousRowBlocks_(matchedRows);
+    let destRow = Math.max(archive.getLastRow() + 1, archive.getLastRow() >= 1 ? 2 : 1);
+    for (let b = 0; b < blocks.length; b++) {
+      if (Date.now() > deadline) return 0;
+      const blk = blocks[b];
+      ensureArchiveSheetRows_(archive, destRow + blk.count - 1);
+      orig.getRange(blk.start, 1, blk.count, width).copyTo(archive.getRange(destRow, 1, blk.count, width));
+      destRow += blk.count;
+    }
+  }
+  props.setProperty(PENDING_TAGESLISTE_ARCHIVE_PROP, "[]");
+  return list.length;
 }
 
 function runPendingTageslisteArchivesNow() {
@@ -2699,20 +2806,7 @@ function archiveDashboardRowAt_(ss, sheet, row, layout, stockId, entryIdFilter, 
   }
 }
 
-function archiveEntry(stockId, nachbestellungEntryId, options) {
-  const stockNorm = String(stockId || "").trim();
-  const nbEidFilter = nachbestellungEntryId != null ? String(nachbestellungEntryId).trim() : "";
-  if (!stockNorm && !nbEidFilter) return options && options.returnDetails ? { ok: false, total: 0 } : false;
-  const ss = getMainSS();
-  if (!ss) return options && options.returnDetails ? { ok: false, total: 0 } : false;
-  const dashRowOpt = options && options.dashboardRow > 0 ? options.dashboardRow : 0;
-  let dashboardMoved = 0;
-  let nbMoved = 0;
-  let inputExitMoved = 0;
-  let inputQCMoved = 0;
-  let inputMeMoved = 0;
-  let inputLaMoved = 0;
-
+function ensureAllArchiveSheets_(ss) {
   const archiveSheets = ["Dashboard_Archiv", "Nachbestellung_Archiv", "Input Exit_Archiv", "Input Q-Check_Archiv", "Input Mechanik_Archiv", "Input Lack_Archiv"];
   const origSheets = ["Dashboard", "Nachbestellung", "Input Exit", "Input Q-Check", "Input Mechanik", "Input Lack"];
   archiveSheets.forEach((name, idx) => {
@@ -2743,6 +2837,291 @@ function archiveEntry(stockId, nachbestellungEntryId, options) {
       ensureArchiveSheetColumns_(archiveSheet, w);
     }
   });
+}
+
+function buildContiguousRowBlocks_(sortedRows) {
+  const blocks = [];
+  if (!sortedRows || !sortedRows.length) return blocks;
+  let start = sortedRows[0];
+  let count = 1;
+  for (let i = 1; i < sortedRows.length; i++) {
+    if (sortedRows[i] === start + count) {
+      count++;
+    } else {
+      blocks.push({ start: start, count: count });
+      start = sortedRows[i];
+      count = 1;
+    }
+  }
+  blocks.push({ start: start, count: count });
+  return blocks;
+}
+
+function archiveSheetRowsByEntryIdSet_(ss, sheetName, archiveName, eidSet, dataStartRow, eidCol, copyWidth) {
+  const sheet = ss.getSheetByName(sheetName);
+  const archive = ss.getSheetByName(archiveName);
+  if (!sheet || !archive || !eidCol || eidCol > sheet.getMaxColumns()) return 0;
+  const last = sheet.getLastRow();
+  const start = dataStartRow != null && dataStartRow > 0 ? dataStartRow : 2;
+  if (last < start) return 0;
+  const numRows = last - start + 1;
+  const eids = sheet.getRange(start, eidCol, numRows, 1).getValues();
+  const matchedRows = [];
+  for (let i = 0; i < eids.length; i++) {
+    const eid = String(eids[i][0] != null ? eids[i][0] : "").trim();
+    if (eid && eidSet[eid]) matchedRows.push(start + i);
+  }
+  if (!matchedRows.length) return 0;
+  const srcWidth = Math.max(copyWidth > 0 ? copyWidth : 0, sheet.getLastColumn(), 1);
+  ensureArchiveSheetColumns_(archive, srcWidth);
+  const blocks = buildContiguousRowBlocks_(matchedRows);
+  const copiedBlocks = [];
+  let destRow = Math.max(archive.getLastRow() + 1, archive.getLastRow() >= 1 ? 2 : 1);
+  let moved = 0;
+  for (let b = 0; b < blocks.length; b++) {
+    const blk = blocks[b];
+    try {
+      ensureArchiveSheetRows_(archive, destRow + blk.count - 1);
+      sheet.getRange(blk.start, 1, blk.count, srcWidth).copyTo(archive.getRange(destRow, 1, blk.count, srcWidth));
+      destRow += blk.count;
+      copiedBlocks.push(blk);
+      moved += blk.count;
+    } catch (eCopy) {
+      try {
+        logDebug("archiveSheetRowsByEntryIdSet_ copy " + sheetName + " rows " + blk.start + ".." + (blk.start + blk.count - 1) + ": " + eCopy);
+      } catch (eLog) {}
+    }
+  }
+  if (!copiedBlocks.length) return 0;
+  const frozen = sheet.getFrozenRows();
+  const maxRows = sheet.getMaxRows();
+  if (maxRows - moved <= frozen) {
+    sheet.insertRowsAfter(maxRows, moved - (maxRows - frozen) + 1);
+  }
+  for (let d = copiedBlocks.length - 1; d >= 0; d--) {
+    const blk = copiedBlocks[d];
+    try {
+      sheet.deleteRows(blk.start, blk.count);
+    } catch (eDel) {
+      try {
+        logDebug("archiveSheetRowsByEntryIdSet_ delete " + sheetName + " rows " + blk.start + ".." + (blk.start + blk.count - 1) + ": " + eDel);
+      } catch (eLog2) {}
+    }
+  }
+  return moved;
+}
+
+function archiveEntriesBatchByIds_(ss, items) {
+  const res = {
+    ok: false,
+    entries: 0,
+    total: 0,
+    dashboardMoved: 0,
+    nbMoved: 0,
+    inputExitMoved: 0,
+    inputQCMoved: 0,
+    inputMeMoved: 0,
+    inputLaMoved: 0
+  };
+  if (!ss || !items || !items.length) return res;
+  const eidSet = {};
+  const stockIds = [];
+  let entryCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const eid = String(items[i].entryId || "").trim();
+    if (!eid || eidSet[eid]) continue;
+    eidSet[eid] = true;
+    entryCount++;
+    const sid = String(items[i].stockId || "").trim();
+    if (sid) stockIds.push(sid);
+  }
+  if (entryCount === 0) return res;
+  ensureAllArchiveSheets_(ss);
+
+  const dash = ss.getSheetByName("Dashboard");
+  if (dash) {
+    const dlo = getDashboardLayout(dash);
+    const dashWidth = Math.max(dlo.lastCol || 0, dash.getLastColumn());
+    res.dashboardMoved = archiveSheetRowsByEntryIdSet_(ss, "Dashboard", "Dashboard_Archiv", eidSet, dlo.dataStartRow, dlo.cols.entryId, dashWidth);
+  }
+  const nb = ss.getSheetByName("Nachbestellung");
+  if (nb) {
+    const nlo = getNachbestellungLayout(nb);
+    const nbEidCol = getEntryIdCol(nb) || nlo.cols.entryId;
+    res.nbMoved = archiveSheetRowsByEntryIdSet_(ss, "Nachbestellung", "Nachbestellung_Archiv", eidSet, nlo.dataStartRow, nbEidCol, 0);
+  }
+  const inputExit = ss.getSheetByName("Input Exit");
+  if (inputExit) {
+    res.inputExitMoved = archiveSheetRowsByEntryIdSet_(ss, "Input Exit", "Input Exit_Archiv", eidSet, 2, getEntryIdCol(inputExit), 0);
+  }
+  const inputQC = ss.getSheetByName("Input Q-Check");
+  if (inputQC) {
+    res.inputQCMoved = archiveSheetRowsByEntryIdSet_(ss, "Input Q-Check", "Input Q-Check_Archiv", eidSet, 2, getEntryIdCol(inputQC), 0);
+  }
+  const inputMe = ss.getSheetByName("Input Mechanik");
+  if (inputMe) {
+    res.inputMeMoved = archiveSheetRowsByEntryIdSet_(ss, "Input Mechanik", "Input Mechanik_Archiv", eidSet, 2, getEntryIdCol(inputMe), 0);
+  }
+  const inputLa = ss.getSheetByName("Input Lack");
+  if (inputLa) {
+    res.inputLaMoved = archiveSheetRowsByEntryIdSet_(ss, "Input Lack", "Input Lack_Archiv", eidSet, 2, getEntryIdCol(inputLa), 0);
+  }
+
+  try {
+    if (stockIds.length) enqueueTageslisteArchiveBatch_(stockIds);
+  } catch (eTl) {}
+
+  res.entries = entryCount;
+  res.total = res.dashboardMoved + res.nbMoved + res.inputExitMoved + res.inputQCMoved + res.inputMeMoved + res.inputLaMoved;
+  res.ok = res.total > 0;
+  try {
+    logDebug(
+      "archiveEntriesBatch: entries=" + entryCount +
+        " moved=" + res.total +
+        " (Dashboard=" + res.dashboardMoved +
+        " NB=" + res.nbMoved +
+        " Exit=" + res.inputExitMoved +
+        " QC=" + res.inputQCMoved +
+        " ME=" + res.inputMeMoved +
+        " LA=" + res.inputLaMoved + ")"
+    );
+  } catch (eLog) {}
+  return res;
+}
+
+function processCheckedDashboardArchives_(ss, deadlineMs, maxChunkSize) {
+  const summary = {
+    entries: 0,
+    totalMoved: 0,
+    dashboardMoved: 0,
+    nbMoved: 0,
+    inputExitMoved: 0,
+    inputQCMoved: 0,
+    inputMeMoved: 0,
+    inputLaMoved: 0,
+    remaining: 0
+  };
+  if (!ss) return summary;
+  const chunkSize = maxChunkSize > 0 ? maxChunkSize : ARCHIVE_BATCH_CHUNK_SIZE;
+  while (!deadlineMs || Date.now() < deadlineMs) {
+    const dashboard = ss.getSheetByName("Dashboard");
+    if (!dashboard) break;
+    const dlo = getDashboardLayout(dashboard);
+    const last = dashboard.getLastRow();
+    if (last < dlo.dataStartRow) break;
+    const numRows = last - dlo.dataStartRow + 1;
+    const width = Math.max(dlo.lastCol, dashboard.getLastColumn());
+    const rows = dashboard.getRange(dlo.dataStartRow, 1, numRows, width).getValues();
+    const archIdx = dlo.cols.archivieren - 1;
+    const stockIdx = dlo.cols.stockId - 1;
+    const eidIdx = dlo.cols.entryId - 1;
+    const withEid = [];
+    const withoutEid = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i][archIdx] !== true) continue;
+      const rowNum = dlo.dataStartRow + i;
+      const stockId = String(rows[i][stockIdx] || "").trim();
+      const entryId = String(rows[i][eidIdx] || "").trim();
+      if (!stockId && !entryId) {
+        try { dashboard.getRange(rowNum, dlo.cols.archivieren).setValue(false); } catch (eClr) {}
+        continue;
+      }
+      if (entryId) withEid.push({ row: rowNum, stockId: stockId, entryId: entryId });
+      else withoutEid.push({ row: rowNum, stockId: stockId, entryId: "" });
+    }
+    const totalChecked = withEid.length + withoutEid.length;
+    if (totalChecked === 0) {
+      summary.remaining = 0;
+      break;
+    }
+    if (withEid.length > 0) {
+      const chunk = withEid.slice(0, chunkSize);
+      const res = archiveEntriesBatchByIds_(ss, chunk);
+      summary.entries += res.entries;
+      summary.totalMoved += res.total;
+      summary.dashboardMoved += res.dashboardMoved;
+      summary.nbMoved += res.nbMoved;
+      summary.inputExitMoved += res.inputExitMoved;
+      summary.inputQCMoved += res.inputQCMoved;
+      summary.inputMeMoved += res.inputMeMoved;
+      summary.inputLaMoved += res.inputLaMoved;
+      summary.remaining = totalChecked - chunk.length;
+      try { SpreadsheetApp.flush(); } catch (eFl) {}
+      if (res.dashboardMoved === 0) break;
+    } else {
+      const sub = withoutEid.slice(0, Math.min(chunkSize, withoutEid.length));
+      let subMoved = 0;
+      for (let j = sub.length - 1; j >= 0; j--) {
+        if (deadlineMs && Date.now() >= deadlineMs) break;
+        const item = sub[j];
+        const det = archiveEntry(item.stockId, "", { dashboardRow: item.row, returnDetails: true, skipFlush: true });
+        if (det && det.ok) {
+          subMoved++;
+          summary.entries++;
+          summary.totalMoved += det.total || 0;
+          summary.dashboardMoved += det.dashboardMoved || 0;
+          summary.nbMoved += det.nbMoved || 0;
+          summary.inputExitMoved += det.inputExitMoved || 0;
+          summary.inputQCMoved += det.inputQCMoved || 0;
+          summary.inputMeMoved += det.inputMeMoved || 0;
+          summary.inputLaMoved += det.inputLaMoved || 0;
+        } else {
+          try { dashboard.getRange(item.row, dlo.cols.archivieren).setValue(false); } catch (eClr2) {}
+        }
+      }
+      summary.remaining = Math.max(0, withoutEid.length - subMoved);
+      try { SpreadsheetApp.flush(); } catch (eFl2) {}
+      if (subMoved === 0) break;
+    }
+  }
+  return summary;
+}
+
+function runArchiveCheckedDashboardNow() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    try { SpreadsheetApp.getUi().alert("Anderer Script-Lauf aktiv – bitte kurz warten und erneut starten."); } catch (e) {}
+    return { ok: false };
+  }
+  try {
+    const ss = getMainSS();
+    if (!ss) return { ok: false };
+    const summary = processCheckedDashboardArchives_(ss, Date.now() + QUEUE_TIME_BUDGET_MS, ARCHIVE_BATCH_CHUNK_SIZE);
+    try {
+      SpreadsheetApp.getUi().alert(
+        "Archivierung abgeschlossen:\n" +
+          "Einträge: " + summary.entries + "\n" +
+          "Verschobene Zeilen gesamt: " + summary.totalMoved + "\n" +
+          "Dashboard: " + summary.dashboardMoved +
+          " | NB: " + summary.nbMoved +
+          " | Exit: " + summary.inputExitMoved +
+          " | QC: " + summary.inputQCMoved +
+          " | ME: " + summary.inputMeMoved +
+          " | LA: " + summary.inputLaMoved +
+          (summary.remaining > 0 ? "\nRest (nächster Lauf): " + summary.remaining : "")
+      );
+    } catch (eUi) {}
+    return { ok: true, summary: summary };
+  } finally {
+    try { lock.releaseLock(); } catch (eRel) {}
+  }
+}
+
+function archiveEntry(stockId, nachbestellungEntryId, options) {
+  const stockNorm = String(stockId || "").trim();
+  const nbEidFilter = nachbestellungEntryId != null ? String(nachbestellungEntryId).trim() : "";
+  if (!stockNorm && !nbEidFilter) return options && options.returnDetails ? { ok: false, total: 0 } : false;
+  const ss = getMainSS();
+  if (!ss) return options && options.returnDetails ? { ok: false, total: 0 } : false;
+  const dashRowOpt = options && options.dashboardRow > 0 ? options.dashboardRow : 0;
+  let dashboardMoved = 0;
+  let nbMoved = 0;
+  let inputExitMoved = 0;
+  let inputQCMoved = 0;
+  let inputMeMoved = 0;
+  let inputLaMoved = 0;
+
+  ensureAllArchiveSheets_(ss);
 
   const dash = ss.getSheetByName("Dashboard");
   if (dash) {
@@ -3128,9 +3507,21 @@ function cleanupEventQueue(ss) {
   if (dataRows < EVENT_QUEUE_TRIM_AT) return { removed: 0, kept: dataRows };
   const removable = dataRows - EVENT_QUEUE_KEEP;
   if (removable <= 0) return { removed: 0, kept: dataRows };
-  queue.deleteRows(2, removable);
-  try { logDebug("cleanupEventQueue: " + removable + " Zeilen entfernt, " + EVENT_QUEUE_KEEP + " behalten"); } catch (e) {}
-  return { removed: removable, kept: EVENT_QUEUE_KEEP };
+  const statuses = queue.getRange(2, 7, removable, 1).getValues();
+  const rowsToDelete = [];
+  for (let i = 0; i < statuses.length; i++) {
+    const st = String(statuses[i][0] || "").trim();
+    if (st === "NEW" || st === "PROCESSING") continue;
+    rowsToDelete.push(2 + i);
+  }
+  if (!rowsToDelete.length) return { removed: 0, kept: dataRows };
+  const blocks = buildContiguousRowBlocks_(rowsToDelete);
+  for (let b = blocks.length - 1; b >= 0; b--) {
+    queue.deleteRows(blocks[b].start, blocks[b].count);
+  }
+  const kept = dataRows - rowsToDelete.length;
+  try { logDebug("cleanupEventQueue: " + rowsToDelete.length + " Zeilen entfernt, " + kept + " behalten"); } catch (e) {}
+  return { removed: rowsToDelete.length, kept: kept };
 }
 
 function cleanupEventQueueTrigger() {

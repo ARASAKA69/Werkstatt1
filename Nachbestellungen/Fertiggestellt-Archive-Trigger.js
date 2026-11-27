@@ -397,27 +397,56 @@ function archiveFertiggestelltRows(options) {
           byEid.push(item);
         }
       }
-      for (let k = 0; k < byEid.length; k++) {
-        if (Date.now() >= deadlineMs) {
-          hasMore = true;
-          break;
-        }
-        try {
-          const detail = archiveEntry(byEid[k].stockId, byEid[k].entryId, { returnDetails: true, skipFlush: true });
-          if (detail) {
-            nbMoved += detail.nbMoved || 0;
-            exitMoved += detail.inputExitMoved || 0;
-            dashMoved += detail.dashboardMoved || 0;
-            qcMoved += detail.inputQCMoved || 0;
-            meMoved += detail.inputMeMoved || 0;
-            laMoved += detail.inputLaMoved || 0;
+      if (typeof archiveEntriesBatchByIds_ === "function") {
+        const chunkSize = typeof ARCHIVE_BATCH_CHUNK_SIZE === "number" && ARCHIVE_BATCH_CHUNK_SIZE > 0 ? ARCHIVE_BATCH_CHUNK_SIZE : 40;
+        for (let k = 0; k < byEid.length; k += chunkSize) {
+          if (Date.now() >= deadlineMs) {
+            hasMore = true;
+            break;
           }
-        } catch (eArch) {
+          const chunk = byEid.slice(k, k + chunkSize);
           try {
-            if (typeof logDebug === "function") {
-              logDebug("archiveFertiggestelltRows entryId=" + byEid[k].entryId + ": " + eArch);
+            const detail = archiveEntriesBatchByIds_(ss, chunk);
+            if (detail) {
+              nbMoved += detail.nbMoved || 0;
+              exitMoved += detail.inputExitMoved || 0;
+              dashMoved += detail.dashboardMoved || 0;
+              qcMoved += detail.inputQCMoved || 0;
+              meMoved += detail.inputMeMoved || 0;
+              laMoved += detail.inputLaMoved || 0;
             }
-          } catch (eLog) {}
+            try { SpreadsheetApp.flush(); } catch (eFlChunk) {}
+          } catch (eBatch) {
+            try {
+              if (typeof logDebug === "function") {
+                logDebug("archiveFertiggestelltRows batch k=" + k + ": " + eBatch);
+              }
+            } catch (eLogB) {}
+          }
+        }
+      } else {
+        for (let k = 0; k < byEid.length; k++) {
+          if (Date.now() >= deadlineMs) {
+            hasMore = true;
+            break;
+          }
+          try {
+            const detail = archiveEntry(byEid[k].stockId, byEid[k].entryId, { returnDetails: true, skipFlush: true });
+            if (detail) {
+              nbMoved += detail.nbMoved || 0;
+              exitMoved += detail.inputExitMoved || 0;
+              dashMoved += detail.dashboardMoved || 0;
+              qcMoved += detail.inputQCMoved || 0;
+              meMoved += detail.inputMeMoved || 0;
+              laMoved += detail.inputLaMoved || 0;
+            }
+          } catch (eArch) {
+            try {
+              if (typeof logDebug === "function") {
+                logDebug("archiveFertiggestelltRows entryId=" + byEid[k].entryId + ": " + eArch);
+              }
+            } catch (eLog) {}
+          }
         }
       }
     }
