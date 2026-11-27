@@ -1141,7 +1141,12 @@
           for (var m = 0; m < onlySids.length; m++) {
             delete state.selected[onlySids[m]];
           }
-          addLog('Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ': Archiviert=' + (res.exitMoved || 0) + ', NB=' + (res.nbMoved || 0) + (res.statusOnlyCount ? ', Nur Status=Fertiggestellt (Spalte B geschützt)=' + res.statusOnlyCount : '') + '.');
+          var tmStr = '';
+          if (res.timings) {
+            var tm = res.timings;
+            tmStr = ' [⏱ lock=' + (tm.lockMs / 1000).toFixed(1) + 's open=' + (tm.openMs / 1000).toFixed(1) + 's read=' + (tm.readExitMs / 1000).toFixed(1) + 's exit=' + (tm.moveExitMs / 1000).toFixed(1) + 's nb=' + (tm.nbMs / 1000).toFixed(1) + 's dash=' + (tm.dashMs / 1000).toFixed(1) + 's total=' + (tm.totalMs / 1000).toFixed(1) + 's]';
+          }
+          addLog('Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ': Archiviert=' + (res.exitMoved || 0) + ', NB=' + (res.nbMoved || 0) + (res.statusOnlyCount ? ', Nur Status (Spalte B geschützt)=' + res.statusOnlyCount : '') + '.' + tmStr);
           renderList();
           runNextChunk();
         })
