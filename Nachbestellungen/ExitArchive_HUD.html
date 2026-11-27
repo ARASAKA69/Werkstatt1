@@ -323,6 +323,7 @@
     white-space: nowrap;
   }
   .b-completed { background: rgba(34,197,94,.18); color: #86efac; border: 1px solid rgba(34,197,94,.4); }
+  .b-b2a1 { background: rgba(217,70,239,.2); color: #f0abfc; border: 1px solid rgba(217,70,239,.48); }
   .b-mixed { background: rgba(245,158,11,.18); color: #fcd34d; border: 1px solid rgba(245,158,11,.45); }
   .b-active { background: rgba(56,189,248,.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,.4); }
   .b-notfound { background: rgba(148,163,184,.14); color: #cbd5e1; border: 1px solid rgba(148,163,184,.35); }
@@ -461,6 +462,7 @@
   <div class="tabs" id="resultTabs">
     <div class="tab active" data-tab="all">Alle</div>
     <div class="tab" data-tab="completed">✅ Completed</div>
+    <div class="tab" data-tab="cancelled">🟣 B2A1</div>
     <div class="tab" data-tab="mixed">⚠️ Mehrere</div>
     <div class="tab" data-tab="active">🔵 Aktiv</div>
     <div class="tab" data-tab="not_found">⚪ Nicht gef.</div>
@@ -469,7 +471,7 @@
 
   <div class="row" style="margin-bottom:6px;justify-content:space-between;">
     <div class="row">
-      <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Completed wählen</button>
+      <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Comp + B2A1 wählen</button>
       <button type="button" class="btn btn-sm" id="btnSelNone">Auswahl leeren</button>
       <button type="button" class="btn btn-sm" id="btnResetCache" title="Zwischengespeicherte Carol-Ergebnisse löschen">Scan-Reset</button>
     </div>
@@ -526,7 +528,15 @@
       var out = {};
       Object.keys(parsed).forEach(function (sid) {
         var r = parsed[sid];
-        if (r && r.savedAt && (now - r.savedAt) < RESULTS_CACHE_TTL_MS) out[sid] = r;
+        if (!r || !r.savedAt || (now - r.savedAt) >= RESULTS_CACHE_TTL_MS) return;
+        if (r.verdict === 'active') {
+          var stLow = String(r.statusText || '').trim().toLowerCase();
+          if (stLow === 'cancelled' || stLow === 'canceled' || stLow === 'order cancelled' || stLow === 'storniert') {
+            r.verdict = 'cancelled';
+            r.statusText = 'Cancelled → B2A1';
+          }
+        }
+        out[sid] = r;
       });
       return out;
     } catch (e) {
@@ -778,6 +788,7 @@
   function updateStatsAndButtons() {
     var filtered = getFilteredStocks();
     var cComp = 0;
+    var cCanc = 0;
     var cMix = 0;
     var cAct = 0;
     var cNf = 0;
@@ -789,6 +800,7 @@
       if (!state.archived[s.stockId]) alreadyFertigTotal += s.alreadyFertigCount;
       var v = getStockVerdict(s.stockId);
       if (v === 'completed') cComp++;
+      else if (v === 'cancelled') cCanc++;
       else if (v === 'mixed') cMix++;
       else if (v === 'active') cAct++;
       else if (v === 'not_found') cNf++;
@@ -796,25 +808,28 @@
     }
 
     el('stUnique').textContent = String(filtered.length);
-    el('stCompleted').textContent = String(cComp);
+    el('stCompleted').textContent = String(cComp + cCanc);
     el('stMixed').textContent = String(cMix);
     el('stArchived').textContent = String(state.archivedRowsTotal);
 
     var selRowCount = 0;
     var selStockCount = 0;
+    var selB2a1Rows = 0;
     Object.keys(state.selected).forEach(function (sid) {
       if (!state.selected[sid] || state.archived[sid]) return;
       var grp = state.bySid[sid];
       if (!grp) return;
       selStockCount++;
       selRowCount += grp.rows.length;
+      if (getStockVerdict(sid) === 'cancelled') selB2a1Rows += grp.rows.length;
     });
 
     var btnArch = el('btnArchive');
     btnArch.disabled = state.archiving || selRowCount === 0;
+    var b2Tag = selB2a1Rows > 0 ? (' · ' + selB2a1Rows + ' B2A1') : '';
     btnArch.textContent = state.archiving
       ? '⏳ Archiviere…'
-      : ('📦 Ausgewählte auf Fertiggestellt & archivieren (' + selRowCount + ' Zeilen / ' + selStockCount + ' IDs)');
+      : ('📦 Ausgewählte archivieren (' + selRowCount + ' Zeilen / ' + selStockCount + ' IDs' + b2Tag + ')');
 
     var fertRow = el('alreadyFertigRow');
     var fertBtn = el('btnArchiveFertig');
@@ -842,6 +857,7 @@
       var key = tabs[t].getAttribute('data-tab');
       if (key === 'all') tabs[t].textContent = 'Alle (' + state.stocks.length + ')';
       else if (key === 'completed') tabs[t].textContent = '✅ Comp (' + cComp + ')';
+      else if (key === 'cancelled') tabs[t].textContent = '🟣 B2A1 (' + cCanc + ')';
       else if (key === 'mixed') tabs[t].textContent = '⚠️ Mehrf (' + cMix + ')';
       else if (key === 'active') tabs[t].textContent = '🔵 Aktiv (' + cAct + ')';
       else if (key === 'not_found') tabs[t].textContent = '⚪ 0 Trf (' + cNf + ')';
@@ -856,6 +872,7 @@
     var r = state.results[sid];
     if (!r) return '<span class="badge b-pending">Offen</span>';
     if (r.verdict === 'completed') return '<span class="badge b-completed">' + escapeHtml(r.statusText && r.statusText !== 'Completed' ? r.statusText : ('Completed (' + r.completedCount + '/' + r.totalCount + ')')) + '</span>';
+    if (r.verdict === 'cancelled') return '<span class="badge b-b2a1">' + escapeHtml(r.statusText || 'Cancelled → B2A1') + '</span>';
     if (r.verdict === 'mixed') return '<span class="badge b-mixed">Mehrere (' + r.completedCount + '/' + r.totalCount + ' Comp)</span>';
     if (r.verdict === 'active') return '<span class="badge b-active">' + escapeHtml(r.statusText || 'Aktiv') + '</span>';
     if (r.verdict === 'not_found') return '<span class="badge b-notfound">0 Treffer</span>';
@@ -944,7 +961,7 @@
         for (var i = 0; i < state.stocks.length; i++) {
           var s = state.stocks[i];
           state.bySid[s.stockId] = s;
-          if (state.results[s.stockId] && state.results[s.stockId].verdict === 'completed') {
+          if (state.results[s.stockId] && (state.results[s.stockId].verdict === 'completed' || state.results[s.stockId].verdict === 'cancelled')) {
             state.selected[s.stockId] = true;
           }
         }
@@ -1018,13 +1035,16 @@
       if (state.archived[sid]) continue;
       var grp = state.bySid[sid];
       if (!grp) continue;
+      var verdict = getStockVerdict(sid);
+      var targetStatus = verdict === 'cancelled' ? 'B2A1' : 'Fertiggestellt';
       for (var r = 0; r < grp.rows.length; r++) {
         var row = grp.rows[r];
         if (onlyAlreadyFertig && !row.alreadyFertig) continue;
         targets.push({
           stockId: sid,
           entryId: row.entryId || '',
-          sig: row.sig || ''
+          sig: row.sig || '',
+          targetStatus: targetStatus
         });
       }
     }
@@ -1193,7 +1213,7 @@
       saveResultsCache();
       if (!wasGoodBefore && state.scanning) state.scanDone++;
 
-      if (d.verdict === 'completed' && !state.archived[sid]) {
+      if ((d.verdict === 'completed' || d.verdict === 'cancelled') && !state.archived[sid]) {
         state.selected[sid] = true;
         if (el('optAutoArchive').checked && state.autoArchiveQueue.indexOf(sid) === -1) {
           state.autoArchiveQueue.push(sid);
@@ -1286,7 +1306,8 @@
   el('btnSelCompleted').addEventListener('click', function () {
     for (var i = 0; i < state.stocks.length; i++) {
       var sid = state.stocks[i].stockId;
-      if (!state.archived[sid] && getStockVerdict(sid) === 'completed') state.selected[sid] = true;
+      var v = getStockVerdict(sid);
+      if (!state.archived[sid] && (v === 'completed' || v === 'cancelled')) state.selected[sid] = true;
     }
     renderList();
   });

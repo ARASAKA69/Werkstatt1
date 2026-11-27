@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol Exit Check Archive Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.0.3
+// @version      1.0.4
 // @description  Prüft Input Exit Stock-IDs in Carol Exit Check (API-Auto-Discovery + DOM-Fallback) für direkte Sheet-Archivierung
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
@@ -469,7 +469,11 @@
             const label = canc > 0 ? ('Completed (' + comp + ' Comp, ' + canc + ' Canc)') : 'Completed';
             return { verdict: 'completed', completedCount: comp, totalCount: total, statusText: label, orderDate: bestOrderDate };
         }
-        if (comp > 0 && active > 0) {
+        if (comp === 0 && canc > 0 && active === 0) {
+            const cLabel = total > 1 ? ('Cancelled → B2A1 (' + canc + '/' + total + ')') : 'Cancelled → B2A1';
+            return { verdict: 'cancelled', completedCount: canc, totalCount: total, statusText: cLabel, orderDate: bestOrderDate };
+        }
+        if ((comp > 0 || canc > 0) && active > 0) {
             return { verdict: 'mixed', completedCount: comp, totalCount: total, statusText: statuses.join(' / '), orderDate: bestOrderDate };
         }
         return { verdict: 'active', completedCount: 0, totalCount: total, statusText: statuses.join(' / ') || 'Aktiv', orderDate: bestOrderDate };

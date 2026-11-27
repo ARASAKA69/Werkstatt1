@@ -6,6 +6,7 @@ const EXIT_ARCH_NB_ARCHIVE = "Nachbestellung_Archiv";
 const EXIT_ARCH_DASH_SHEET = "Dashboard";
 const EXIT_ARCH_DASH_ARCHIVE = "Dashboard_Archiv";
 const EXIT_ARCH_STATUS_VALUE = "Fertiggestellt";
+const EXIT_ARCH_STATUS_B2A1 = "B2A1";
 const EXIT_ARCH_LOCK_WAIT_MS = 30000;
 
 function doGet() {
@@ -339,52 +340,96 @@ function exitArchBuildContiguousBlocks_(sortedRows) {
   return blocks;
 }
 
-function exitArchCopyAndDeleteRows_(sourceSheet, archiveSheet, sortedRows, copyWidth) {
-  if (!sortedRows || !sortedRows.length) return 0;
+function exitArchVerifyBlockStillMatches_(sheet, blkStart, blkCount, expectedKeyCol, expectedKeysByRow, normalizeFn) {
+  if (!expectedKeyCol || expectedKeyCol > sheet.getMaxColumns()) return true;
+  const live = sheet.getRange(blkStart, expectedKeyCol, blkCount, 1).getValues();
+  for (let i = 0; i < blkCount; i++) {
+    const rNo = blkStart + i;
+    const want = expectedKeysByRow[rNo];
+    if (!want) continue;
+    const got = normalizeFn ? normalizeFn(live[i][0]) : String(live[i][0] || "").trim();
+    if (got !== want) return false;
+  }
+  return true;
+}
+
+function exitArchCopyAndDeleteRows_(sourceSheet, archiveSheet, sortedRows, copyWidth, verifyCol, expectedKeysByRow, verifyNormFn) {
+  if (!sortedRows || !sortedRows.length) return { moved: 0, movedRows: [], blockedRows: [], shiftedRows: [] };
   const width = Math.max(1, copyWidth || sourceSheet.getLastColumn());
   if (archiveSheet.getMaxColumns() < width) {
     archiveSheet.insertColumnsAfter(archiveSheet.getMaxColumns(), width - archiveSheet.getMaxColumns());
   }
   const blocks = exitArchBuildContiguousBlocks_(sortedRows);
-  const copiedBlocks = [];
-  let destRow = Math.max(archiveSheet.getLastRow() + 1, archiveSheet.getLastRow() >= 1 ? 2 : 1);
-  let moved = 0;
+  const movedRows = [];
+  const blockedRows = [];
+  const shiftedRows = [];
 
-  for (let b = 0; b < blocks.length; b++) {
-    const blk = blocks[b];
+  for (let d = blocks.length - 1; d >= 0; d--) {
+    const blk = blocks[d];
+    if (verifyCol && expectedKeysByRow) {
+      const okLive = exitArchVerifyBlockStillMatches_(sourceSheet, blk.start, blk.count, verifyCol, expectedKeysByRow, verifyNormFn);
+      if (!okLive) {
+        for (let r = blk.start; r < blk.start + blk.count; r++) shiftedRows.push(r);
+        continue;
+      }
+    }
+    const destRow = Math.max(archiveSheet.getLastRow() + 1, archiveSheet.getLastRow() >= 1 ? 2 : 1);
     const needRows = destRow + blk.count - 1;
     if (archiveSheet.getMaxRows() < needRows) {
       archiveSheet.insertRowsAfter(archiveSheet.getMaxRows(), needRows - archiveSheet.getMaxRows());
     }
-    try {
-      sourceSheet.getRange(blk.start, 1, blk.count, width).copyTo(archiveSheet.getRange(destRow, 1, blk.count, width));
-    } catch (eCopy) {
-      throw new Error("Kopieren nach '" + archiveSheet.getName() + "' (Zielzeile " + destRow + "): " + (eCopy && eCopy.message ? eCopy.message : eCopy) + exitArchFormatProtectionHint_(archiveSheet));
+    sourceSheet.getRange(blk.start, 1, blk.count, width).copyTo(archiveSheet.getRange(destRow, 1, blk.count, width));
+
+    const frozen = sourceSheet.getFrozenRows();
+    const maxRows = sourceSheet.getMaxRows();
+    if (maxRows - blk.count <= frozen) {
+      sourceSheet.insertRowsAfter(maxRows, blk.count - (maxRows - frozen) + 1);
     }
-    destRow += blk.count;
-    copiedBlocks.push(blk);
-    moved += blk.count;
-  }
 
-  const frozen = sourceSheet.getFrozenRows();
-  const maxRows = sourceSheet.getMaxRows();
-  if (maxRows - moved <= frozen) {
-    sourceSheet.insertRowsAfter(maxRows, moved - (maxRows - frozen) + 1);
-  }
-
-  for (let d = copiedBlocks.length - 1; d >= 0; d--) {
-    const blk = copiedBlocks[d];
+    let deletedBlock = false;
     try {
       sourceSheet.deleteRows(blk.start, blk.count);
+      deletedBlock = true;
     } catch (eDel) {
-      throw new Error("Zeilen löschen in '" + sourceSheet.getName() + "' (Zeile " + blk.start + ", Anzahl " + blk.count + "): " + (eDel && eDel.message ? eDel.message : eDel) + exitArchFormatProtectionHint_(sourceSheet));
+      try { archiveSheet.deleteRows(destRow, blk.count); } catch (eRb) {}
+    }
+
+    if (deletedBlock) {
+      for (let r = blk.start; r < blk.start + blk.count; r++) movedRows.push(r);
+    } else if (blk.count === 1) {
+      blockedRows.push(blk.start);
+    } else {
+      for (let r = blk.start + blk.count - 1; r >= blk.start; r--) {
+        if (verifyCol && expectedKeysByRow) {
+          const okOne = exitArchVerifyBlockStillMatches_(sourceSheet, r, 1, verifyCol, expectedKeysByRow, verifyNormFn);
+          if (!okOne) {
+            shiftedRows.push(r);
+            continue;
+          }
+        }
+        const oneDest = Math.max(archiveSheet.getLastRow() + 1, archiveSheet.getLastRow() >= 1 ? 2 : 1);
+        if (archiveSheet.getMaxRows() < oneDest) {
+          archiveSheet.insertRowsAfter(archiveSheet.getMaxRows(), 1);
+        }
+        sourceSheet.getRange(r, 1, 1, width).copyTo(archiveSheet.getRange(oneDest, 1, 1, width));
+        if (sourceSheet.getMaxRows() - 1 <= sourceSheet.getFrozenRows()) {
+          sourceSheet.insertRowsAfter(sourceSheet.getMaxRows(), 2);
+        }
+        try {
+          sourceSheet.deleteRow(r);
+          movedRows.push(r);
+        } catch (eOne) {
+          try { archiveSheet.deleteRow(oneDest); } catch (eRbOne) {}
+          blockedRows.push(r);
+        }
+      }
     }
   }
 
-  return moved;
+  return { moved: movedRows.length, movedRows: movedRows, blockedRows: blockedRows, shiftedRows: shiftedRows };
 }
 
-function exitArchApplyStatusToBlocks_(sheet, sortedRows, statusCol, statusDateCol, statusValue, nowDate) {
+function exitArchApplyStatusToBlocks_(sheet, sortedRows, statusCol, statusDateCol, rowStatusMap, fallbackStatus, nowDate) {
   if (!sortedRows || !sortedRows.length) return;
   const blocks = exitArchBuildContiguousBlocks_(sortedRows);
   const adjacent = statusDateCol === statusCol + 1;
@@ -392,13 +437,17 @@ function exitArchApplyStatusToBlocks_(sheet, sortedRows, statusCol, statusDateCo
     const blk = blocks[b];
     if (adjacent) {
       const pair = [];
-      for (let i = 0; i < blk.count; i++) pair.push([statusValue, nowDate]);
+      for (let i = 0; i < blk.count; i++) {
+        const rNo = blk.start + i;
+        pair.push([(rowStatusMap && rowStatusMap[rNo]) || fallbackStatus, nowDate]);
+      }
       sheet.getRange(blk.start, statusCol, blk.count, 2).setValues(pair);
     } else {
       const sArr = [];
       const dArr = [];
       for (let i = 0; i < blk.count; i++) {
-        sArr.push([statusValue]);
+        const rNo = blk.start + i;
+        sArr.push([(rowStatusMap && rowStatusMap[rNo]) || fallbackStatus]);
         dArr.push([nowDate]);
       }
       sheet.getRange(blk.start, statusCol, blk.count, 1).setValues(sArr);
@@ -468,34 +517,6 @@ function exitArchFormatProtectionHint_(sheet) {
     return s;
   });
   return " | Schutz auf '" + sheet.getName() + "': " + parts.join("; ");
-}
-
-function exitArchGetBlockedRowsSet_(sheet) {
-  const blocked = { allBlocked: false, rows: {} };
-  if (!sheet) return blocked;
-  try {
-    const sp = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
-    for (let i = 0; i < sp.length; i++) {
-      if (!sp[i].isWarningOnly() && !sp[i].canEdit()) {
-        blocked.allBlocked = true;
-        return blocked;
-      }
-    }
-  } catch (e1) {}
-  try {
-    const rp = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE) || [];
-    for (let i = 0; i < rp.length; i++) {
-      const p = rp[i];
-      if (p.isWarningOnly() || p.canEdit()) continue;
-      try {
-        const rg = p.getRange();
-        const r1 = rg.getRow();
-        const r2 = rg.getLastRow();
-        for (let r = r1; r <= r2; r++) blocked.rows[r] = true;
-      } catch (eRg) {}
-    }
-  } catch (e2) {}
-  return blocked;
 }
 
 function exitArchCheckProtections() {
@@ -581,9 +602,10 @@ function exitArchArchiveBatch(payload) {
       const eid = String(t.entryId || "").trim();
       const sig = String(t.sig || "").trim();
       const sid = exitArchNormStock_(t.stockId);
-      if (eid) wantedEntryIds[eid] = true;
-      if (sig) wantedSigs[sig] = true;
-      if (!eid && !sig && sid) wantedStocksAll[sid] = true;
+      const stVal = String(t.targetStatus || "").trim() === EXIT_ARCH_STATUS_B2A1 ? EXIT_ARCH_STATUS_B2A1 : EXIT_ARCH_STATUS_VALUE;
+      if (eid) wantedEntryIds[eid] = stVal;
+      if (sig) wantedSigs[sig] = stVal;
+      if (!eid && !sig && sid) wantedStocksAll[sid] = stVal;
     }
 
     const numRows = lastRow - lo.dataStartRow + 1;
@@ -593,8 +615,9 @@ function exitArchArchiveBatch(payload) {
     const disps = range.getDisplayValues();
 
     const matchedExitRows = [];
+    const exitRowStatusMap = {};
+    const exitRowInfo = {};
     const matchedEntryIds = {};
-    const archivedStockSet = {};
 
     for (let i = 0; i < vals.length; i++) {
       const rowNum = lo.dataStartRow + i;
@@ -606,117 +629,130 @@ function exitArchArchiveBatch(payload) {
       const grund = String(disps[i][lo.grundCol - 1] || vals[i][lo.grundCol - 1] || "").trim();
       const sig = exitArchRowSig_(stockId, datumStr, grund);
 
-      const hit =
+      const targetStatus =
         (entryId && wantedEntryIds[entryId]) ||
         (sig && wantedSigs[sig]) ||
-        wantedStocksAll[stockId];
+        wantedStocksAll[stockId] ||
+        "";
 
-      if (!hit) continue;
+      if (!targetStatus) continue;
 
       matchedExitRows.push(rowNum);
-      if (entryId) matchedEntryIds[entryId] = true;
-      archivedStockSet[stockId] = true;
+      exitRowStatusMap[rowNum] = targetStatus;
+      exitRowInfo[rowNum] = { stockId: stockId, entryId: entryId, targetStatus: targetStatus };
+      if (entryId) matchedEntryIds[entryId] = targetStatus;
     }
 
     if (!matchedExitRows.length) {
       return {
         ok: true,
         exitMoved: 0,
+        statusOnlyCount: 0,
         nbMoved: 0,
         dashMoved: 0,
         archivedStockIds: [],
+        statusOnlyStockIds: [],
         missingTargets: rawTargets.length
       };
     }
 
     const now = new Date();
-    exitArchRunStep_("Input Exit · Status auf Fertiggestellt setzen", exitSheet, function () {
-      exitArchApplyStatusToBlocks_(exitSheet, matchedExitRows, lo.statusCol, lo.statusDateCol, EXIT_ARCH_STATUS_VALUE, now);
-    });
+    const exitVerifyByRow = {};
+    for (let i = 0; i < matchedExitRows.length; i++) {
+      const rNo = matchedExitRows[i];
+      exitVerifyByRow[rNo] = exitRowInfo[rNo].stockId;
+    }
 
-    const exitBlocked = exitArchGetBlockedRowsSet_(exitSheet);
-    const movableExitRows = [];
-    const statusOnlyExitRows = [];
-    const movableEntryIds = {};
+    exitArchRunStep_("Input Exit · Status setzen", exitSheet, function () {
+      exitArchApplyStatusToBlocks_(exitSheet, matchedExitRows, lo.statusCol, lo.statusDateCol, exitRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
+    });
+    SpreadsheetApp.flush();
+
+    const exitArchive = exitArchRunStep_("Input Exit_Archiv · Blatt prüfen/erstellen", null, function () {
+      return exitArchEnsureArchiveSheet_(ss, exitSheet, EXIT_ARCH_INPUT_ARCHIVE, lo.headerRow);
+    });
+    const exitRes = exitArchCopyAndDeleteRows_(
+      exitSheet,
+      exitArchive,
+      matchedExitRows,
+      exitSheet.getLastColumn(),
+      lo.stockCol,
+      exitVerifyByRow,
+      exitArchNormStock_
+    );
+    const exitMoved = exitRes.moved;
+
+    const movedEntryIds = {};
+    const allStatusEntryIds = {};
     const movedStockSet = {};
     const statusOnlyStockSet = {};
 
-    const rowToInfo = {};
-    for (let i = 0; i < vals.length; i++) {
-      const rNo = lo.dataStartRow + i;
-      const sid = exitArchNormStock_(vals[i][lo.stockCol - 1]);
-      const eid = lo.entryIdCol <= readCols ? String(vals[i][lo.entryIdCol - 1] || "").trim() : "";
-      rowToInfo[rNo] = { stockId: sid, entryId: eid };
-    }
-
-    for (let i = 0; i < matchedExitRows.length; i++) {
-      const rNo = matchedExitRows[i];
-      const info = rowToInfo[rNo] || {};
-      const isBlocked = exitBlocked.allBlocked || !!exitBlocked.rows[rNo];
-      if (isBlocked) {
-        statusOnlyExitRows.push(rNo);
-        if (info.stockId) statusOnlyStockSet[info.stockId] = true;
-      } else {
-        movableExitRows.push(rNo);
-        if (info.entryId) movableEntryIds[info.entryId] = true;
-        if (info.stockId) movedStockSet[info.stockId] = true;
+    for (let i = 0; i < exitRes.movedRows.length; i++) {
+      const info = exitRowInfo[exitRes.movedRows[i]] || {};
+      if (info.entryId) {
+        movedEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
+        allStatusEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
       }
+      if (info.stockId) movedStockSet[info.stockId] = true;
+    }
+    for (let i = 0; i < exitRes.blockedRows.length; i++) {
+      const info = exitRowInfo[exitRes.blockedRows[i]] || {};
+      if (info.entryId) allStatusEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
+      if (info.stockId) statusOnlyStockSet[info.stockId] = true;
     }
 
-    let nbSheet = null;
-    let nbLo = null;
-    const allMatchedNbRows = [];
-    const movableNbRows = [];
-    const eidList = Object.keys(matchedEntryIds);
-
-    if (alsoArchiveNb && eidList.length) {
-      nbSheet = ss.getSheetByName(EXIT_ARCH_NB_SHEET);
+    let nbMoved = 0;
+    const allEidKeys = Object.keys(allStatusEntryIds);
+    if (alsoArchiveNb && allEidKeys.length) {
+      const nbSheet = ss.getSheetByName(EXIT_ARCH_NB_SHEET);
       if (nbSheet && nbSheet.getLastRow() >= 2) {
-        nbLo = exitArchGetNbLayout_(nbSheet);
+        const nbLo = exitArchGetNbLayout_(nbSheet);
         if (nbSheet.getLastRow() >= nbLo.dataStartRow && nbLo.entryIdCol <= nbSheet.getMaxColumns()) {
           const nbCount = nbSheet.getLastRow() - nbLo.dataStartRow + 1;
           const nbEids = nbSheet.getRange(nbLo.dataStartRow, nbLo.entryIdCol, nbCount, 1).getValues();
+          const allMatchedNbRows = [];
+          const movableNbRows = [];
+          const nbRowStatusMap = {};
+          const nbVerifyByRow = {};
+
           for (let i = 0; i < nbEids.length; i++) {
             const eid = String(nbEids[i][0] || "").trim();
-            if (eid && matchedEntryIds[eid]) {
-              const nbRowNo = nbLo.dataStartRow + i;
-              allMatchedNbRows.push(nbRowNo);
-              if (movableEntryIds[eid]) movableNbRows.push(nbRowNo);
-            }
+            if (!eid || !allStatusEntryIds[eid]) continue;
+            const nbRowNo = nbLo.dataStartRow + i;
+            allMatchedNbRows.push(nbRowNo);
+            nbRowStatusMap[nbRowNo] = allStatusEntryIds[eid];
+            nbVerifyByRow[nbRowNo] = eid;
+            if (movedEntryIds[eid]) movableNbRows.push(nbRowNo);
           }
+
           if (allMatchedNbRows.length) {
-            exitArchRunStep_("Nachbestellung · Status auf Fertiggestellt setzen", nbSheet, function () {
-              exitArchApplyStatusToBlocks_(nbSheet, allMatchedNbRows, nbLo.statusCol, nbLo.statusDateCol, EXIT_ARCH_STATUS_VALUE, now);
+            exitArchRunStep_("Nachbestellung · Status setzen", nbSheet, function () {
+              exitArchApplyStatusToBlocks_(nbSheet, allMatchedNbRows, nbLo.statusCol, nbLo.statusDateCol, nbRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
             });
+            SpreadsheetApp.flush();
+
+            if (movableNbRows.length) {
+              const nbArchive = exitArchRunStep_("Nachbestellung_Archiv · Blatt prüfen/erstellen", null, function () {
+                return exitArchEnsureArchiveSheet_(ss, nbSheet, EXIT_ARCH_NB_ARCHIVE, nbLo.headerRow);
+              });
+              const nbRes = exitArchCopyAndDeleteRows_(
+                nbSheet,
+                nbArchive,
+                movableNbRows,
+                nbSheet.getLastColumn(),
+                nbLo.entryIdCol,
+                nbVerifyByRow,
+                null
+              );
+              nbMoved = nbRes.moved;
+            }
           }
         }
       }
     }
 
-    SpreadsheetApp.flush();
-
-    let exitMoved = 0;
-    if (movableExitRows.length) {
-      const exitArchive = exitArchRunStep_("Input Exit_Archiv · Blatt prüfen/erstellen", ss.getSheetByName(EXIT_ARCH_INPUT_ARCHIVE), function () {
-        return exitArchEnsureArchiveSheet_(ss, exitSheet, EXIT_ARCH_INPUT_ARCHIVE, lo.headerRow);
-      });
-      exitMoved = exitArchRunStep_("Input Exit → Input Exit_Archiv (kopieren & Zeilen löschen)", exitSheet, function () {
-        return exitArchCopyAndDeleteRows_(exitSheet, exitArchive, movableExitRows, exitSheet.getLastColumn());
-      });
-    }
-
-    let nbMoved = 0;
-    if (nbSheet && nbLo && movableNbRows.length) {
-      const nbArchive = exitArchRunStep_("Nachbestellung_Archiv · Blatt prüfen/erstellen", ss.getSheetByName(EXIT_ARCH_NB_ARCHIVE), function () {
-        return exitArchEnsureArchiveSheet_(ss, nbSheet, EXIT_ARCH_NB_ARCHIVE, nbLo.headerRow);
-      });
-      nbMoved = exitArchRunStep_("Nachbestellung → Nachbestellung_Archiv (kopieren & Zeilen löschen)", nbSheet, function () {
-        return exitArchCopyAndDeleteRows_(nbSheet, nbArchive, movableNbRows, nbSheet.getLastColumn());
-      });
-    }
-
     let dashMoved = 0;
-    const movableEidList = Object.keys(movableEntryIds);
+    const movableEidList = Object.keys(movedEntryIds);
     if (movableEidList.length) {
       const dashSheet = ss.getSheetByName(EXIT_ARCH_DASH_SHEET);
       if (dashSheet && dashSheet.getLastRow() >= 2) {
@@ -756,17 +792,29 @@ function exitArchArchiveBatch(payload) {
           const dCount = dashSheet.getLastRow() - dashStart + 1;
           const dEids = dashSheet.getRange(dashStart, dashEidCol, dCount, 1).getValues();
           const matchedDashRows = [];
+          const dashVerifyByRow = {};
           for (let i = 0; i < dEids.length; i++) {
             const eid = String(dEids[i][0] || "").trim();
-            if (eid && movableEntryIds[eid]) matchedDashRows.push(dashStart + i);
+            if (eid && movedEntryIds[eid]) {
+              const dRowNo = dashStart + i;
+              matchedDashRows.push(dRowNo);
+              dashVerifyByRow[dRowNo] = eid;
+            }
           }
           if (matchedDashRows.length) {
-            const dashArchive = exitArchRunStep_("Dashboard_Archiv · Blatt prüfen/erstellen", ss.getSheetByName(EXIT_ARCH_DASH_ARCHIVE), function () {
+            const dashArchive = exitArchRunStep_("Dashboard_Archiv · Blatt prüfen/erstellen", null, function () {
               return exitArchEnsureArchiveSheet_(ss, dashSheet, EXIT_ARCH_DASH_ARCHIVE, dashHeaderRow);
             });
-            dashMoved = exitArchRunStep_("Dashboard → Dashboard_Archiv (kopieren & Zeilen löschen)", dashSheet, function () {
-              return exitArchCopyAndDeleteRows_(dashSheet, dashArchive, matchedDashRows, dashWidth);
-            });
+            const dashRes = exitArchCopyAndDeleteRows_(
+              dashSheet,
+              dashArchive,
+              matchedDashRows,
+              dashWidth,
+              dashEidCol,
+              dashVerifyByRow,
+              null
+            );
+            dashMoved = dashRes.moved;
           }
         }
       }
@@ -775,16 +823,18 @@ function exitArchArchiveBatch(payload) {
     SpreadsheetApp.flush();
 
     let ownerEmail = "";
-    try { ownerEmail = ss.getOwner() ? ss.getOwner().getEmail() : ""; } catch (eOw) {}
+    if (exitRes.blockedRows.length) {
+      try { ownerEmail = ss.getOwner() ? ss.getOwner().getEmail() : ""; } catch (eOw) {}
+    }
 
     try {
       if (typeof logDebug === "function") {
         logDebug(
           "exitArchArchiveBatch: InputExit=" + exitMoved +
-            " statusOnlyBlocked=" + statusOnlyExitRows.length +
+            " statusOnlyBlocked=" + exitRes.blockedRows.length +
             " NB=" + nbMoved +
             " Dash=" + dashMoved +
-            " (direct, no EventQueue)"
+            " (fast direct, no EventQueue)"
         );
       }
     } catch (eLog) {}
@@ -792,7 +842,7 @@ function exitArchArchiveBatch(payload) {
     return {
       ok: true,
       exitMoved: exitMoved,
-      statusOnlyCount: statusOnlyExitRows.length,
+      statusOnlyCount: exitRes.blockedRows.length,
       nbMoved: nbMoved,
       dashMoved: dashMoved,
       archivedStockIds: Object.keys(movedStockSet),
