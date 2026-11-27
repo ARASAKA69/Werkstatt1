@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol Exit Check Archive Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.0.2
+// @version      1.0.3
 // @description  Prüft Input Exit Stock-IDs in Carol Exit Check (API-Auto-Discovery + DOM-Fallback) für direkte Sheet-Archivierung
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
@@ -51,6 +51,14 @@
 
     function normSid(v) {
         return String(v || '').trim().toUpperCase().replace(/\s+/g, '');
+    }
+
+    function escapeRegex(s) {
+        return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    function isValidStockId(sid) {
+        return /^[A-Z0-9]{4,14}$/.test(String(sid || ''));
     }
 
     if (!isCarolHost) {
@@ -568,7 +576,7 @@
             return { ready: true, summary: summarizeEntries([]) };
         }
 
-        const stockRe = new RegExp('Stock:\\s*' + expectedSid + '\\b', 'i');
+        const stockRe = new RegExp('Stock:\\s*' + escapeRegex(expectedSid) + '(?![A-Z0-9])', 'i');
         const allNodes = document.querySelectorAll('div, li, article, section, tr');
         const cardCandidates = [];
 
@@ -592,13 +600,13 @@
         for (let i = 0; i < leafInfoBoxes.length; i++) {
             let cur = leafInfoBoxes[i];
             let best = cur;
-            for (let up = 0; up < 6; up++) {
+            for (let up = 0; up < 12; up++) {
                 const parent = cur.parentElement;
                 if (!parent || parent === document.body || parent === document.documentElement) break;
                 const tag = (parent.tagName || '').toUpperCase();
                 if (tag === 'MAIN' || tag === 'BODY' || tag === 'HTML') break;
                 const pTxt = String(parent.innerText || '');
-                if (pTxt.length > 2200) break;
+                if (pTxt.length > 2600) break;
                 const allStockMatches = pTxt.match(/Stock:\s*[A-Z]{2}\d{4,8}\b/gi) || [];
                 if (allStockMatches.length !== 1) break;
                 if (/Exit\s+Check\s+List/i.test(pTxt) || /Results\s+per\s+page/i.test(pTxt)) break;
@@ -672,7 +680,7 @@
     }
 
     function findMatchingApiTemplate(sid, sinceTs, domSummary) {
-        const sidRe = new RegExp(sid, 'i');
+        const sidRe = new RegExp(escapeRegex(sid), 'i');
         for (let i = recentCaptures.length - 1; i >= 0; i--) {
             const c = recentCaptures[i];
             if (c.ts < sinceTs) continue;
@@ -684,10 +692,10 @@
             const apiSum = summarizeEntries(parsed.entries);
             if (domSummary && domSummary.totalCount > 0 && apiSum.verdict === domSummary.verdict && apiSum.totalCount === domSummary.totalCount) {
                 const tpl = {
-                    urlTpl: inUrl ? c.url.replace(new RegExp(sid, 'gi'), '__SID__') : c.url,
+                    urlTpl: inUrl ? c.url.replace(new RegExp(escapeRegex(sid), 'gi'), '__SID__') : c.url,
                     method: c.method,
                     headers: Object.assign({}, c.headers),
-                    bodyTpl: inBody ? c.body.replace(new RegExp(sid, 'gi'), '__SID__') : c.body,
+                    bodyTpl: inBody ? c.body.replace(new RegExp(escapeRegex(sid), 'gi'), '__SID__') : c.body,
                     capturedAt: Date.now()
                 };
                 delete tpl.headers.authorization;

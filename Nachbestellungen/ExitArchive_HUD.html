@@ -167,20 +167,75 @@
   .btn-sm { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
   .btn-full { width: 100%; }
 
+  .prog-card {
+    background: linear-gradient(135deg, #101925 0%, #132030 100%);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .prog-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .prog-pct {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
   .prog-wrap {
-    height: 7px;
-    background: #0d141d;
+    height: 11px;
+    background: #0a1018;
     border: 1px solid var(--border);
     border-radius: 999px;
     overflow: hidden;
-    margin-top: 6px;
   }
   .prog-bar {
     height: 100%;
     width: 0%;
     background: linear-gradient(90deg, var(--accent2), var(--accent));
-    transition: width .2s ease;
+    transition: width .25s ease;
   }
+  .prog-bar.arch {
+    background: linear-gradient(90deg, #16a34a, #4ade80);
+  }
+  .prog-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+  }
+  @media (max-width: 680px) {
+    .prog-meta-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  .prog-meta {
+    background: rgba(11, 16, 23, 0.7);
+    border: 1px solid rgba(38, 52, 71, 0.85);
+    border-radius: 7px;
+    padding: 5px 8px;
+    min-width: 0;
+  }
+  .prog-meta-lbl {
+    font-size: 9.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .prog-meta-val {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+    margin-top: 1px;
+  }
+  .prog-meta-val.eta { color: var(--accent); }
   .banner {
     padding: 7px 9px;
     border-radius: 8px;
@@ -309,6 +364,38 @@
     <div class="stat blue"><div class="stat-val" id="stArchived">0</div><div class="stat-lbl">Archiviert</div></div>
   </div>
 
+  <div class="prog-card" id="progCard">
+    <div class="prog-top">
+      <div class="row" style="gap:7px;">
+        <span class="pill" id="progPhasePill">⏸ Bereit</span>
+        <span style="font-size:12px;color:#cbd5e1;font-weight:600;" id="progLeft">Warte auf Start</span>
+      </div>
+      <div class="row" style="gap:8px;">
+        <span style="font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;" id="progRight">0 / 0</span>
+        <span class="prog-pct" id="progPct">0%</span>
+      </div>
+    </div>
+    <div class="prog-wrap"><div class="prog-bar" id="progBar"></div></div>
+    <div class="prog-meta-grid">
+      <div class="prog-meta">
+        <div class="prog-meta-lbl">Aktuell</div>
+        <div class="prog-meta-val" id="pmCurrent">—</div>
+      </div>
+      <div class="prog-meta">
+        <div class="prog-meta-lbl">Tempo</div>
+        <div class="prog-meta-val" id="pmRate">—</div>
+      </div>
+      <div class="prog-meta">
+        <div class="prog-meta-lbl">Laufzeit</div>
+        <div class="prog-meta-val" id="pmElapsed">00:00</div>
+      </div>
+      <div class="prog-meta">
+        <div class="prog-meta-lbl">Restzeit (ETA)</div>
+        <div class="prog-meta-val eta" id="pmEta">—</div>
+      </div>
+    </div>
+  </div>
+
   <div class="main-grid">
   <div class="col-left">
   <div class="card">
@@ -344,17 +431,13 @@
       <button type="button" class="btn btn-primary grow" id="btnScan">🔍 In Carol Exit Check prüfen</button>
       <button type="button" class="btn btn-stop" id="btnStop" style="display:none;">⏹ Stop</button>
       <button type="button" class="btn btn-sm" id="btnReload" title="Input Exit neu laden">🔄</button>
+      <button type="button" class="btn btn-sm" id="btnCheckProt" title="Blatt-/Bereichsschutz auf allen Tabellen prüfen">🔒 Schutz</button>
     </div>
     <div class="row" style="margin-top:6px;">
       <button type="button" class="btn btn-archive btn-full" id="btnArchive" disabled>📦 Ausgewählte archivieren (0 Zeilen)</button>
     </div>
     <div class="row" id="alreadyFertigRow" style="display:none;margin-top:6px;">
       <button type="button" class="btn btn-sm btn-full" id="btnArchiveFertig">⚡ Bereits "Fertiggestellt" in Input Exit direkt archivieren (0)</button>
-    </div>
-    <div class="prog-wrap"><div class="prog-bar" id="progBar"></div></div>
-    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);margin-top:4px;">
-      <span id="progLeft">Bereit</span>
-      <span id="progRight">0 / 0</span>
     </div>
   </div>
 
@@ -408,6 +491,15 @@
     carolWin: null,
     scanTotal: 0,
     scanDone: 0,
+    scanStartedAt: 0,
+    currentSid: '',
+    archTotal: 0,
+    archDone: 0,
+    archBatchIdx: 0,
+    archBatchCount: 0,
+    archStartedAt: 0,
+    activePhase: 'idle',
+    lastPhaseText: 'Warte auf Start',
     archivedRowsTotal: 0,
     autoArchiveQueue: [],
     autoArchiveTimer: null,
@@ -415,6 +507,126 @@
   };
 
   function el(id) { return document.getElementById(id); }
+
+  function fmtDur(ms) {
+    var sec = Math.max(0, Math.round((ms || 0) / 1000));
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  function updateProgressPanel() {
+    var pill = el('progPhasePill');
+    var left = el('progLeft');
+    var right = el('progRight');
+    var pctEl = el('progPct');
+    var bar = el('progBar');
+    var pmCur = el('pmCurrent');
+    var pmRate = el('pmRate');
+    var pmElap = el('pmElapsed');
+    var pmEta = el('pmEta');
+
+    if (state.archiving) {
+      var aTotal = state.archTotal || 0;
+      var aDone = state.archDone || 0;
+      var aElapsed = state.archStartedAt ? (Date.now() - state.archStartedAt) : 0;
+      var aPct = aTotal > 0 ? Math.min(100, Math.round((aDone / aTotal) * 100)) : 0;
+      pill.textContent = '📦 Archivierung';
+      pill.className = 'pill ok';
+      left.textContent = state.lastPhaseText || 'Archiviere Zeilen…';
+      right.textContent = aDone + ' / ' + aTotal + ' Zeilen';
+      pctEl.textContent = aPct + '%';
+      bar.className = 'prog-bar arch';
+      bar.style.width = (aDone === 0 && aTotal > 0 ? 5 : aPct) + '%';
+      pmCur.textContent = state.archBatchCount > 0 ? ('Batch ' + state.archBatchIdx + ' / ' + state.archBatchCount) : 'Läuft…';
+      pmElap.textContent = fmtDur(aElapsed);
+      if (aDone > 0 && aElapsed > 500) {
+        var rps = aDone / (aElapsed / 1000);
+        pmRate.textContent = rps.toFixed(1) + ' Z/Sek';
+        var remMs = Math.max(0, ((aTotal - aDone) / rps) * 1000);
+        pmEta.textContent = 'ca. ' + fmtDur(remMs);
+      } else {
+        pmRate.textContent = 'berechne…';
+        pmEta.textContent = 'berechne…';
+      }
+      return;
+    }
+
+    if (state.scanning) {
+      var sTotal = state.scanTotal || 0;
+      var sDone = state.scanDone || 0;
+      var sElapsed = state.scanStartedAt ? (Date.now() - state.scanStartedAt) : 0;
+      var sPct = sTotal > 0 ? Math.min(100, Math.round((sDone / sTotal) * 1000) / 10) : 0;
+      pill.textContent = '🔍 Carol Prüfung';
+      pill.className = 'pill api';
+      left.textContent = state.lastPhaseText || 'Prüfe Stock-IDs in Carol…';
+      right.textContent = sDone + ' / ' + sTotal + ' Stock-IDs';
+      pctEl.textContent = sPct.toFixed(sPct >= 10 || sPct === 0 ? 0 : 1) + '%';
+      bar.className = 'prog-bar';
+      bar.style.width = Math.min(100, sPct) + '%';
+      pmCur.textContent = state.currentSid || 'Verbinde…';
+      pmElap.textContent = fmtDur(sElapsed);
+      if (sDone >= 2 && sElapsed > 1000) {
+        var perMin = (sDone / (sElapsed / 60000));
+        pmRate.textContent = Math.round(perMin) + ' IDs/Min';
+        var remScanMs = Math.max(0, ((sTotal - sDone) / (sDone / sElapsed)));
+        pmEta.textContent = 'ca. ' + fmtDur(remScanMs);
+      } else {
+        pmRate.textContent = 'berechne…';
+        pmEta.textContent = 'berechne…';
+      }
+      return;
+    }
+
+    if (state.activePhase === 'done_scan') {
+      pill.textContent = '✅ Prüfung fertig';
+      pill.className = 'pill ok';
+      left.textContent = state.lastPhaseText || 'Prüfung abgeschlossen';
+      right.textContent = state.scanDone + ' / ' + state.scanTotal + ' Stock-IDs';
+      var dPct = state.scanTotal > 0 ? Math.min(100, Math.round((state.scanDone / state.scanTotal) * 100)) : 100;
+      pctEl.textContent = dPct + '%';
+      bar.className = 'prog-bar';
+      bar.style.width = dPct + '%';
+      pmCur.textContent = 'Abgeschlossen';
+      pmEta.textContent = '00:00';
+      return;
+    }
+
+    if (state.activePhase === 'done_arch') {
+      pill.textContent = '✅ Archiviert';
+      pill.className = 'pill ok';
+      left.textContent = state.lastPhaseText || 'Archivierung abgeschlossen';
+      right.textContent = state.archDone + ' / ' + state.archTotal + ' Zeilen';
+      pctEl.textContent = '100%';
+      bar.className = 'prog-bar arch';
+      bar.style.width = '100%';
+      pmCur.textContent = 'Fertig';
+      pmEta.textContent = '00:00';
+      return;
+    }
+
+    if (state.activePhase === 'error') {
+      pill.textContent = '🔴 Fehler';
+      pill.className = 'pill err';
+      left.textContent = state.lastPhaseText || 'Abgebrochen';
+      pmEta.textContent = '—';
+      return;
+    }
+
+    pill.textContent = '⏸ Bereit';
+    pill.className = 'pill';
+    left.textContent = state.lastPhaseText || 'Warte auf Start';
+    right.textContent = '0 / ' + state.stocks.length;
+    pctEl.textContent = '0%';
+    bar.className = 'prog-bar';
+    bar.style.width = '0%';
+    pmCur.textContent = '—';
+    pmRate.textContent = '—';
+    pmElap.textContent = '00:00';
+    pmEta.textContent = '—';
+  }
 
   function addLog(msg) {
     var box = el('logBox');
@@ -454,7 +666,17 @@
     var mp = el('modePill');
     if (state.mode) {
       mp.style.display = 'inline-flex';
-      mp.textContent = state.mode === 'api' ? '⚡ API-Schnellmodus' : (state.mode === 'spa' ? '🧭 SPA-Filter' : '🌐 DOM-Modus');
+      mp.style.cursor = 'help';
+      if (state.mode === 'api') {
+        mp.textContent = '⚡ API-Schnellmodus';
+        mp.title = 'Carol Exit-Check API wurde automatisch erkannt und wird direkt abgefragt (4x parallel, sehr schnell, ohne Seitenwechsel).';
+      } else if (state.mode === 'spa') {
+        mp.textContent = '🧭 SPA-Filter';
+        mp.title = 'Single-Page-Filtermodus: Das Script trägt jede Stock-ID direkt in das Carol Exit-Check Suchfeld ein und klickt auf Filter (ohne komplette Seite neu zu laden). Sobald der API-Aufruf erkannt ist, wechselt es automatisch auf API-Schnellmodus.';
+      } else {
+        mp.textContent = '🌐 DOM-Modus';
+        mp.title = 'Fallback-Modus: Öffnet pro Stock-ID die Carol Exit-Check URL direkt und liest das Ergebnis aus der Seite.';
+      }
     } else {
       mp.style.display = 'none';
     }
@@ -568,16 +790,14 @@
       else if (key === 'pending') tabs[t].textContent = '⏳ Offen (' + cPend + ')';
     }
 
-    var pct = state.scanTotal > 0 ? Math.min(100, Math.round((state.scanDone / state.scanTotal) * 100)) : 0;
-    el('progBar').style.width = pct + '%';
-    el('progRight').textContent = state.scanDone + ' / ' + state.scanTotal;
+    updateProgressPanel();
   }
 
   function badgeHtml(sid) {
     if (state.archived[sid]) return '<span class="badge b-archived">Archiviert</span>';
     var r = state.results[sid];
     if (!r) return '<span class="badge b-pending">Offen</span>';
-    if (r.verdict === 'completed') return '<span class="badge b-completed">Completed (' + r.completedCount + '/' + r.totalCount + ')</span>';
+    if (r.verdict === 'completed') return '<span class="badge b-completed">' + escapeHtml(r.statusText && r.statusText !== 'Completed' ? r.statusText : ('Completed (' + r.completedCount + '/' + r.totalCount + ')')) + '</span>';
     if (r.verdict === 'mixed') return '<span class="badge b-mixed">Mehrere (' + r.completedCount + '/' + r.totalCount + ' Comp)</span>';
     if (r.verdict === 'active') return '<span class="badge b-active">' + escapeHtml(r.statusText || 'Aktiv') + '</span>';
     if (r.verdict === 'not_found') return '<span class="badge b-notfound">0 Treffer</span>';
@@ -695,12 +915,15 @@
     });
 
     state.scanning = true;
+    state.activePhase = 'scan';
     state.scanTotal = jobs.length;
     state.scanDone = 0;
+    state.scanStartedAt = Date.now();
+    state.currentSid = jobs[0].stockId;
+    state.lastPhaseText = 'Starte Carol Exit Check Prüfung…';
     state.handledEvents = {};
     state.autoArchiveQueue = [];
     var runId = 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-    el('progLeft').textContent = 'Starte Carol Exit Check Prüfung…';
     setBanner('Prüfe ' + jobs.length + ' Stock-IDs in Carol Exit Check…', '');
     addLog('Starte Exit-Check-Prüfung für ' + jobs.length + ' Stock-IDs.');
     updateStatsAndButtons();
@@ -722,8 +945,9 @@
 
   function stopScan() {
     state.scanning = false;
+    state.activePhase = 'done_scan';
+    state.lastPhaseText = 'Manuell gestoppt (' + state.scanDone + ' / ' + state.scanTotal + ' geprüft)';
     postToBridge('stop_exit_jobs', {});
-    el('progLeft').textContent = 'Gestoppt';
     setBanner('Prüfung gestoppt. Bereits gefundene Completed-Treffer können archiviert werden.', 'warn');
     addLog('Prüfung manuell gestoppt.');
     updateStatsAndButtons();
@@ -755,33 +979,53 @@
       if (onFinished) onFinished();
       return;
     }
+    var chunkSize = 20;
     state.archiving = true;
+    state.activePhase = 'arch';
+    state.archTotal = targets.length;
+    state.archDone = 0;
+    state.archBatchIdx = 0;
+    state.archBatchCount = Math.ceil(targets.length / chunkSize);
+    state.archStartedAt = Date.now();
+    state.lastPhaseText = 'Setze Status → Fertiggestellt & archiviere…';
     updateStatsAndButtons();
 
-    var chunkSize = 35;
     var idx = 0;
     var totalExit = 0;
     var totalNb = 0;
+    var totalStatusOnly = 0;
+    var lastOwner = '';
     var alsoNb = !!el('optAlsoNb').checked;
 
     function runNextChunk() {
       if (idx >= targets.length) {
         state.archiving = false;
-        setBanner('Archiviert: ' + totalExit + ' Input Exit Zeilen (Status → Fertiggestellt)' + (totalNb ? ' + ' + totalNb + ' Nachbestellung Zeilen' : '') + ' · ohne EventQueue.', 'ok');
-        addLog('Archivierung fertig: Input Exit=' + totalExit + ', NB=' + totalNb + '.');
+        state.archDone = targets.length;
+        state.activePhase = 'done_arch';
+        state.lastPhaseText = totalExit + ' archiviert' + (totalStatusOnly ? (' · ' + totalStatusOnly + ' nur auf Fertiggestellt (Spalte B geschützt)') : '');
+        var summaryMsg = 'Archiviert: ' + totalExit + ' Input Exit Zeilen (Status → Fertiggestellt)' + (totalNb ? ' + ' + totalNb + ' Nachbestellung Zeilen' : '');
+        if (totalStatusOnly > 0) {
+          summaryMsg += ' · ' + totalStatusOnly + ' Zeilen auf Fertiggestellt gesetzt (Zeilen-Löschung wegen geschützter Stock-ID-Zelle in Spalte B blockiert — werden vom 22:00-Archiv-Trigger bzw. Eigentümer ' + (lastOwner || '') + ' verschoben).';
+        }
+        setBanner(summaryMsg, totalStatusOnly > 0 ? 'warn' : 'ok');
+        addLog('Archivierung fertig: Input Exit=' + totalExit + ', NB=' + totalNb + (totalStatusOnly ? ', Status-Only (B geschützt)=' + totalStatusOnly : '') + '.');
         renderList();
         if (onFinished) onFinished();
         return;
       }
       var chunk = targets.slice(idx, idx + chunkSize);
+      state.archBatchIdx++;
+      state.lastPhaseText = 'Archiviere Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ' (' + chunk.length + ' Zeilen)…';
       idx += chunk.length;
-      el('progLeft').textContent = 'Archiviere Batch (' + Math.min(idx, targets.length) + '/' + targets.length + ')…';
+      updateProgressPanel();
 
       google.script.run
         .withSuccessHandler(function (res) {
           if (!res || !res.ok) {
             state.archiving = false;
+            state.activePhase = 'error';
             var msg = (res && res.error) || 'Unbekannter Archiv-Fehler';
+            state.lastPhaseText = 'Archiv-Fehler in Batch ' + state.archBatchIdx;
             setBanner('Archiv-Fehler: ' + msg, 'err');
             addLog('Archiv-Fehler: ' + msg);
             renderList();
@@ -790,18 +1034,28 @@
           }
           totalExit += res.exitMoved || 0;
           totalNb += res.nbMoved || 0;
+          totalStatusOnly += res.statusOnlyCount || 0;
+          if (res.ownerEmail) lastOwner = res.ownerEmail;
+          state.archDone = Math.min(targets.length, idx);
           state.archivedRowsTotal += res.exitMoved || 0;
           var doneSids = res.archivedStockIds || [];
           for (var k = 0; k < doneSids.length; k++) {
             state.archived[doneSids[k]] = true;
             delete state.selected[doneSids[k]];
           }
+          var onlySids = res.statusOnlyStockIds || [];
+          for (var m = 0; m < onlySids.length; m++) {
+            delete state.selected[onlySids[m]];
+          }
+          addLog('Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ': Archiviert=' + (res.exitMoved || 0) + ', NB=' + (res.nbMoved || 0) + (res.statusOnlyCount ? ', Nur Status=Fertiggestellt (Spalte B geschützt)=' + res.statusOnlyCount : '') + '.');
           renderList();
           runNextChunk();
         })
         .withFailureHandler(function (err) {
           state.archiving = false;
+          state.activePhase = 'error';
           var msg = err && err.message ? err.message : String(err);
+          state.lastPhaseText = 'Archiv-Fehler in Batch ' + state.archBatchIdx;
           setBanner('Archiv-Fehler: ' + msg, 'err');
           addLog('Archiv-Fehler: ' + msg);
           renderList();
@@ -841,9 +1095,12 @@
     if (d.type === 'state') {
       state.bridgeAliveAt = Date.now();
       if (d.mode) state.mode = d.mode;
-      if (d.stepText) el('progLeft').textContent = d.stepText;
+      if (d.currentSid) state.currentSid = d.currentSid;
+      if (d.stepText) state.lastPhaseText = d.stepText;
       if (d.done && state.scanning) {
         state.scanning = false;
+        state.activePhase = 'done_scan';
+        state.lastPhaseText = 'Prüfung abgeschlossen (' + state.scanDone + ' / ' + state.scanTotal + ')';
         setBanner('Prüfung abgeschlossen: ' + state.scanDone + ' Stock-IDs geprüft.', 'ok');
         addLog('Carol Exit Check Prüfung abgeschlossen.');
         flushAutoArchiveIfNeeded(true);
@@ -863,6 +1120,7 @@
 
       var sid = String(d.stockId || '').toUpperCase().trim();
       if (!sid) return;
+      state.currentSid = sid;
 
       var isNewResult = !state.results[sid];
       state.results[sid] = {
@@ -891,7 +1149,8 @@
 
       if (state.scanning && state.scanTotal > 0 && state.scanDone >= state.scanTotal) {
         state.scanning = false;
-        el('progLeft').textContent = 'Prüfung fertig';
+        state.activePhase = 'done_scan';
+        state.lastPhaseText = 'Alle ' + state.scanDone + ' Stock-IDs geprüft';
         setBanner('Alle ' + state.scanDone + ' Stock-IDs geprüft!', 'ok');
         addLog('Alle ' + state.scanDone + ' Stock-IDs geprüft.');
         flushAutoArchiveIfNeeded(true);
@@ -903,6 +1162,48 @@
   });
 
   el('btnReload').addEventListener('click', loadInputExit);
+  el('btnCheckProt').addEventListener('click', function () {
+    setBanner('Prüfe Blatt- und Bereichsschutz auf allen Tabellen…', '');
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (!res || !res.ok) {
+          setBanner('Schutz-Check fehlgeschlagen: ' + ((res && res.error) || 'Unbekannt'), 'err');
+          return;
+        }
+        var summaryParts = [];
+        addLog('--- Schutz-Check (Eigentümer: ' + (res.owner || '?') + ') ---');
+        var rep = res.report || [];
+        for (var i = 0; i < rep.length; i++) {
+          var item = rep[i];
+          if (!item.exists) {
+            addLog(item.sheet + ': existiert noch nicht');
+            continue;
+          }
+          if (!item.protections || !item.protections.length) {
+            addLog(item.sheet + ': kein Schutz (OK)');
+            continue;
+          }
+          var blockedCnt = 0;
+          var okCnt = 0;
+          for (var p = 0; p < item.protections.length; p++) {
+            var pr = item.protections[p];
+            if (!pr.warningOnly && !pr.canEdit) blockedCnt++;
+            else okCnt++;
+          }
+          addLog(item.sheet + ': ' + blockedCnt + ' blockiert (canEdit=false), ' + okCnt + ' erlaubt (canEdit=true).');
+          if (blockedCnt > 0) summaryParts.push(item.sheet + ': ' + blockedCnt + ' geschützte Bereiche');
+        }
+        if (summaryParts.length) {
+          setBanner('Blockierender Schutz: ' + summaryParts.join(' · ') + ' (Tabellen-Eigentümer: ' + (res.owner || '?') + '). Bei geschützten Zeilen wird Status trotzdem auf Fertiggestellt gesetzt.', 'warn');
+        } else {
+          setBanner('Kein blockierender Schutz gefunden (Eigentümer: ' + (res.owner || '?') + ').', 'ok');
+        }
+      })
+      .withFailureHandler(function (err) {
+        setBanner('Schutz-Check Fehler: ' + (err && err.message ? err.message : err), 'err');
+      })
+      .exitArchCheckProtections();
+  });
   el('btnScan').addEventListener('click', startScan);
   el('btnStop').addEventListener('click', stopScan);
 
@@ -961,6 +1262,10 @@
     postToBridge('ping', {});
     updateBridgePill();
   }, 2000);
+
+  setInterval(function () {
+    if (state.scanning || state.archiving) updateProgressPanel();
+  }, 1000);
 
   postToBridge('ping', {});
   loadInputExit();
