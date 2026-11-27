@@ -1998,7 +1998,12 @@ function processQueue() {
     if (lock.tryLock(QUEUE_LOCK_WAIT_MS)) {
       try {
         const ss = getMainSS();
-        if (ss) cleanupEventQueue(ss);
+        if (ss) {
+          if (Date.now() < deadlineMs - 15000) {
+            try { reconcileNachbestellungInputExit(ss); } catch (eRec) { logDebug("processQueue reconcile failed: " + eRec); }
+          }
+          cleanupEventQueue(ss);
+        }
       } finally {
         try { lock.releaseLock(); } catch (e) {}
       }
@@ -3617,8 +3622,7 @@ function reconcileNachbestellungInputExit(ss) {
     if (stock) exitByStock[stock] = i;
   }
 
-  const nbTrim = nbLo.dataEndTrimBottomRows != null ? nbLo.dataEndTrimBottomRows : 1;
-  const nbEnd = nbLast > nbTrim ? nbLast - nbTrim : nbLast;
+  const nbEnd = nbLast;
   if (nbEnd < nbLo.dataStartRow) return;
 
   const nbEidCol = nbLo.cols.entryId;

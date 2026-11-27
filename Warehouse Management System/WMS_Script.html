@@ -4392,6 +4392,9 @@
           }
         }
         if (btn && nbIsKomplettStatus(value)) btn.remove();
+        if (res.exitSyncOk === false) {
+          showStickyToast('err', 'Input Exit nicht aktualisiert', res.exitSyncMessage || 'Bitte Input Exit prüfen.');
+        }
         if (!didDymo) {
           var hintTeil = nbIsTeilweiseStatus(value) && document.getElementById('nb-comment-' + index) && !String((document.getElementById('nb-comment-' + index).value || '')).trim();
           if (badge) badge.innerText = hintTeil ? 'Teilweise — bitte eintragen, welche Teile schon da sind' : (res.message || 'Gespeichert!');

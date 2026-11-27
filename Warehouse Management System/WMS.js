@@ -33,6 +33,12 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.30",
+    date: "27.11.2026",
+    notes:
+      "• EXIT-Nachbestellung Status-Sync repariert: Wenn im WMS der Status einer EXIT-Nachbestellung geändert wird (z. B. komplett angeliefert), wird jetzt auch der Tab „Input Exit“ zuverlässig aktualisiert (Entry_ID-Spaltenerkennung + sicherer Stock-ID/Grund-Fallback + Fehlermeldung falls Schreibschutz greift)."
+  },
+  {
     version: "2.2.29",
     date: "13.11.2026",
     notes:
@@ -367,7 +373,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.29";
+const WMS_APP_VERSION = "2.2.30";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -5987,6 +5993,10 @@ function updateNachbestellung(sheetRow, fieldName, value, expectedStockId, expec
         var stCell = sheet.getRange(sheetRow, statusColW);
         var oldStatusLc = String(stCell.getValue() || "").trim().toLowerCase();
         stCell.setValue(statusWrite);
+        if (statusColW > 0) {
+          var nbStamp = (statusWrite !== "" && statusWrite != null) ? new Date() : "";
+          sheet.getRange(sheetRow, statusColW + 1).setValue(nbStamp);
+        }
         SpreadsheetApp.flush();
         var verifySt = String(stCell.getValue() || "").trim();
         if (rawSt !== "" && verifySt.toLowerCase() !== String(statusWrite || "").trim().toLowerCase()) {
@@ -6029,6 +6039,7 @@ function updateNachbestellung(sheetRow, fieldName, value, expectedStockId, expec
 
       var lastCol = Math.max(1, Math.min(80, sheet.getLastColumn()));
       var extraMsgs = [];
+      var exitSyncRes = null;
       if (fieldName === "status") {
         var rowTyp = getNachbestellungRowTyp(sheet, sheetRow, nbLayout, lastCol);
         var rowStockId = normalizeStockId(sheet.getRange(sheetRow, getNachbestellungStockIdCol(sheet, nbLayout)).getValue());
@@ -6038,7 +6049,8 @@ function updateNachbestellung(sheetRow, fieldName, value, expectedStockId, expec
         var wasAlreadyKomplett = oldStatusLc.indexOf("komplett angeliefert") !== -1;
 
         if (isExitTyp) {
-          extraMsgs.push(syncNachbestellungStatusToInputExit(ss, sheet, sheetRow, value, nbLayout));
+          exitSyncRes = syncNachbestellungStatusToInputExit(ss, sheet, sheetRow, value, nbLayout);
+          if (exitSyncRes && exitSyncRes.message) extraMsgs.push(exitSyncRes.message);
         }
 
         if (isExitTyp && isKomplettAngeliefert && !wasAlreadyKomplett) {
@@ -6063,6 +6075,10 @@ function updateNachbestellung(sheetRow, fieldName, value, expectedStockId, expec
         if (extraMsgs[m]) msg += " | " + extraMsgs[m];
       }
       var result = { success: true, message: msg };
+      if (exitSyncRes) {
+        result.exitSyncOk = !!exitSyncRes.ok;
+        result.exitSyncMessage = exitSyncRes.message || "";
+      }
       if (autoLagerortWrite) {
         result.newRegal = nachbestellungRegalUiFromCell(autoLagerortWrite) || autoLagerortWrite;
       }
@@ -6072,15 +6088,46 @@ function updateNachbestellung(sheetRow, fieldName, value, expectedStockId, expec
     }
   }
 
+function looksLikeUuid_(val) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || "").trim());
+}
+
 function getSheetEntryIdCol(sheet, fallbackCol) {
   if (!sheet) return fallbackCol || 0;
+  var lastRow = Math.max(1, sheet.getLastRow());
   var lastCol = Math.max(1, Math.min(80, sheet.getLastColumn()));
-  for (var hr = 1; hr <= 5; hr++) {
-    var header = sheet.getRange(hr, 1, 1, lastCol).getValues()[0];
-    for (var c = 0; c < header.length; c++) {
-      var txt = String(header[c] || "").toLowerCase().replace(/[^a-z0-9äöüß_]/g, "");
+  var scanHdrRows = Math.min(10, lastRow);
+  var hdrBlock = sheet.getRange(1, 1, scanHdrRows, lastCol).getValues();
+  for (var hr = 0; hr < hdrBlock.length; hr++) {
+    for (var c = 0; c < hdrBlock[hr].length; c++) {
+      var txt = String(hdrBlock[hr][c] || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
       if (txt === "entryid" || txt.indexOf("entryid") !== -1) return c + 1;
     }
+  }
+  if (lastRow >= 2) {
+    var ranges = [];
+    var topCount = Math.min(40, lastRow - 1);
+    ranges.push(sheet.getRange(2, 1, topCount, lastCol).getValues());
+    if (lastRow > 42) {
+      var botStart = Math.max(2, lastRow - 39);
+      ranges.push(sheet.getRange(botStart, 1, lastRow - botStart + 1, lastCol).getValues());
+    }
+    var bestCol = 0;
+    var bestHits = 0;
+    for (var col = 0; col < lastCol; col++) {
+      var hits = 0;
+      for (var ri = 0; ri < ranges.length; ri++) {
+        var block = ranges[ri];
+        for (var r = 0; r < block.length; r++) {
+          if (looksLikeUuid_(block[r][col])) hits++;
+        }
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestCol = col + 1;
+      }
+    }
+    if (bestCol > 0 && bestHits >= 1) return bestCol;
   }
   return fallbackCol || 0;
 }
@@ -6091,18 +6138,57 @@ function getNachbestellungStockIdCol(sheet, nbLayout) {
   return col !== -1 ? col : 2;
 }
 
-function findInputExitRowByKeys(exitSheet, stockId, entryId) {
+function normExitMatchText_(val) {
+  return String(val == null ? "" : val).trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function exitDatesClose_(a, b) {
+  if (!a || !b) return false;
+  var ta = a instanceof Date ? a.getTime() : new Date(a).getTime();
+  var tb = b instanceof Date ? b.getTime() : new Date(b).getTime();
+  if (!isNaN(ta) && !isNaN(tb)) return Math.abs(ta - tb) <= 120000;
+  return normExitMatchText_(a) === normExitMatchText_(b);
+}
+
+function findInputExitCol_(exitSheet, exactTerms, partialTerms, fallbackCol) {
+  var lastCol = Math.max(1, Math.min(80, exitSheet.getLastColumn()));
+  var scanRows = Math.min(5, Math.max(1, exitSheet.getLastRow()));
+  var hdrs = exitSheet.getRange(1, 1, scanRows, lastCol).getValues();
+  for (var r = 0; r < hdrs.length; r++) {
+    if (exactTerms && exactTerms.length) {
+      var exact = getColIndexExact(hdrs[r], exactTerms);
+      if (exact !== -1) return exact;
+    }
+  }
+  for (var r2 = 0; r2 < hdrs.length; r2++) {
+    if (partialTerms && partialTerms.length) {
+      var part = getColIndex(hdrs[r2], partialTerms);
+      if (part !== -1) return part;
+    }
+  }
+  return fallbackCol;
+}
+
+function findInputExitRowByKeys(exitSheet, stockId, entryId, nbGrund, nbDatum) {
   var lastRow = Math.max(1, exitSheet.getLastRow());
   if (lastRow < 2) return { row: -1, message: "Input Exit: leer" };
+  var maxCols = Math.max(1, exitSheet.getMaxColumns());
   var eidCol = getSheetEntryIdCol(exitSheet, 27);
-  var stockCol = 2;
-  var targetE = String(entryId || "").trim();
+  var stockCol = findInputExitCol_(exitSheet, ["stockid", "stock id"], ["stockid", "stock"], 2);
+  var grundCol = findInputExitCol_(exitSheet, ["grund"], ["grund", "ersatzteil"], 4);
+  var datumCol = findInputExitCol_(exitSheet, ["datum"], ["datum", "date"], 1);
+  var statusCol = findInputExitCol_(exitSheet, ["status"], ["status"], INPUT_EXIT_STATUS_COL);
+  var targetE = String(entryId || "").trim().toLowerCase();
+  var eids = null;
 
-  if (targetE && eidCol > 0) {
-    var eids = exitSheet.getRange(2, eidCol, lastRow - 1, 1).getValues();
+  if (eidCol > 0 && eidCol <= maxCols) {
+    eids = exitSheet.getRange(2, eidCol, lastRow - 1, 1).getValues();
+  }
+
+  if (targetE && eids) {
     var eidMatches = [];
     for (var i = 0; i < eids.length; i++) {
-      if (String(eids[i][0] || "").trim() === targetE) eidMatches.push(i + 2);
+      if (String(eids[i][0] || "").trim().toLowerCase() === targetE) eidMatches.push(i + 2);
     }
     if (eidMatches.length === 1) return { row: eidMatches[0] };
     if (eidMatches.length > 1) {
@@ -6115,21 +6201,55 @@ function findInputExitRowByKeys(exitSheet, stockId, entryId) {
       }
       return { row: -1, message: "Input Exit: EntryID mehrfach vorhanden – bitte prüfen." };
     }
-    return { row: -1, message: "Input Exit: EntryID nicht gefunden – nichts geändert (kein Fallback, um falsche Zeile zu vermeiden)." };
   }
 
-  if (stockId) {
+  if (stockId && stockCol <= maxCols) {
     var stocks = exitSheet.getRange(2, stockCol, lastRow - 1, 1).getValues();
     var stockMatches = [];
     for (var j = 0; j < stocks.length; j++) {
       if (cellMatchesStockId(stocks[j][0], stockId)) stockMatches.push(j + 2);
     }
-    if (stockMatches.length === 1) return { row: stockMatches[0] };
+    if (stockMatches.length === 1) {
+      var onlyRow = stockMatches[0];
+      var onlyEid = eids ? String(eids[onlyRow - 2][0] || "").trim() : "";
+      var onlyGrund = grundCol <= maxCols ? exitSheet.getRange(onlyRow, grundCol).getValue() : "";
+      var onlyDatum = datumCol <= maxCols ? exitSheet.getRange(onlyRow, datumCol).getValue() : "";
+      var grundOk = !!(nbGrund && normExitMatchText_(onlyGrund) === normExitMatchText_(nbGrund));
+      var datumOk = exitDatesClose_(onlyDatum, nbDatum);
+      if (!targetE || !onlyEid || grundOk || datumOk) {
+        return { row: onlyRow };
+      }
+    }
     if (stockMatches.length > 1) {
-      return { row: -1, message: "Input Exit: Stock-ID mehrfach vorhanden und keine EntryID – bitte EntryID pflegen." };
+      var nbGrundNorm = normExitMatchText_(nbGrund);
+      var byGrund = [];
+      var byDatum = [];
+      var byBoth = [];
+      for (var sm = 0; sm < stockMatches.length; sm++) {
+        var rNum = stockMatches[sm];
+        var gVal = grundCol <= maxCols ? normExitMatchText_(exitSheet.getRange(rNum, grundCol).getValue()) : "";
+        var dVal = datumCol <= maxCols ? exitSheet.getRange(rNum, datumCol).getValue() : "";
+        var gHit = !!(nbGrundNorm && gVal === nbGrundNorm);
+        var dHit = exitDatesClose_(dVal, nbDatum);
+        if (gHit && dHit) byBoth.push(rNum);
+        if (gHit) byGrund.push(rNum);
+        if (dHit) byDatum.push(rNum);
+      }
+      if (byBoth.length === 1) return { row: byBoth[0] };
+      if (byDatum.length === 1) return { row: byDatum[0] };
+      if (byGrund.length === 1) return { row: byGrund[0] };
+      var openNoEid = [];
+      for (var sm2 = 0; sm2 < stockMatches.length; sm2++) {
+        var r2 = stockMatches[sm2];
+        var rowE2 = eids ? String(eids[r2 - 2][0] || "").trim() : "";
+        var rowSt2 = statusCol <= maxCols ? String(exitSheet.getRange(r2, statusCol).getValue() || "").trim() : "";
+        if (!rowE2 && !nachbestellungIsClosedStatus(rowSt2)) openNoEid.push(r2);
+      }
+      if (openNoEid.length === 1) return { row: openNoEid[0] };
+      return { row: -1, message: "Input Exit: mehrere Zeilen für " + stockId + " – EntryID nicht zugeordnet." };
     }
   }
-  return { row: -1, message: "Input Exit: Zeile nicht gefunden" };
+  return { row: -1, message: "Input Exit: Zeile für " + (stockId || entryId) + " nicht gefunden" };
 }
 
 function exitChatThreadKey_(stockId) {
@@ -6220,24 +6340,33 @@ function sendInfoLagerExitChat_(stockId, beschreibung) {
 function syncNachbestellungStatusToInputExit(ss, nbSheet, sheetRow, statusValue, nbLayout) {
   try {
     var exitSheet = ss.getSheetByName(INPUT_EXIT_TAB);
-    if (!exitSheet) return "Input Exit: Tab nicht gefunden";
+    if (!exitSheet) return { ok: false, message: "Input Exit: Tab nicht gefunden" };
+    var nbLastCol = Math.max(1, Math.min(80, nbSheet.getLastColumn()));
+    var nbHdr = nbSheet.getRange(nbLayout.headerRow, 1, 1, nbLastCol).getValues()[0];
     var stockCol = getNachbestellungStockIdCol(nbSheet, nbLayout);
     var eidCol = getSheetEntryIdCol(nbSheet, NACHBESTELL_ENTRYID_COL);
+    var teilCol = getColIndex(nbHdr, ["ersatzteil", "teil", "benennung"]);
+    var datumCol = getColIndexExact(nbHdr, ["datum", "date"]);
+    if (datumCol === -1) datumCol = 1;
     var stockId = normalizeStockId(nbSheet.getRange(sheetRow, stockCol).getValue());
     var entryId = eidCol > 0 ? String(nbSheet.getRange(sheetRow, eidCol).getValue() || "").trim() : "";
-    if (!stockId && !entryId) return "Input Exit: Keine Stock-ID/EntryID";
-    var exitMatch = findInputExitRowByKeys(exitSheet, stockId, entryId);
+    var nbGrund = teilCol > 0 ? String(nbSheet.getRange(sheetRow, teilCol).getValue() || "").trim() : "";
+    var nbDatum = datumCol > 0 ? nbSheet.getRange(sheetRow, datumCol).getValue() : "";
+    if (!stockId && !entryId) return { ok: false, message: "Input Exit: Keine Stock-ID/EntryID" };
+    var exitMatch = findInputExitRowByKeys(exitSheet, stockId, entryId, nbGrund, nbDatum);
     var exitRow = exitMatch.row;
-    if (exitRow === -1) return exitMatch.message || "Input Exit: Zeile nicht gefunden";
-    var statusCell = exitSheet.getRange(exitRow, INPUT_EXIT_STATUS_COL);
-    var allowedSt = getNachbestellungStatusAllowedList(exitSheet, INPUT_EXIT_STATUS_COL);
+    if (exitRow === -1) return { ok: false, message: exitMatch.message || "Input Exit: Zeile nicht gefunden" };
+    var exitStatusCol = findInputExitCol_(exitSheet, ["status"], ["status"], INPUT_EXIT_STATUS_COL);
+    var exitDateCol = findInputExitCol_(exitSheet, ["statusänderung", "statusanderung"], ["statusänderung", "statusanderung"], INPUT_EXIT_STATUS_DATE_COL);
+    var statusCell = exitSheet.getRange(exitRow, exitStatusCol);
+    var allowedSt = getNachbestellungStatusAllowedList(exitSheet, exitStatusCol);
     var rawSt = String(statusValue || "").trim();
     var statusWrite = rawSt === "" ? "" : nachbestellungStatusToSheetValue(rawSt, allowedSt);
     if (rawSt !== "" && statusWrite === null) statusWrite = rawSt;
     var validation = statusCell.getDataValidation();
     statusCell.setValue(statusWrite);
     var stamp = (statusWrite !== "" && statusWrite != null) ? new Date() : "";
-    exitSheet.getRange(exitRow, INPUT_EXIT_STATUS_DATE_COL).setValue(stamp);
+    exitSheet.getRange(exitRow, exitDateCol).setValue(stamp);
     if (nbLayout.statusCol > 0) {
       nbSheet.getRange(sheetRow, nbLayout.statusCol + 1).setValue(stamp);
     }
@@ -6250,9 +6379,13 @@ function syncNachbestellungStatusToInputExit(ss, nbSheet, sheetRow, statusValue,
       SpreadsheetApp.flush();
       verifySt = String(statusCell.getValue() || "").trim();
     }
-    return "Input Exit Z" + exitRow + " → " + verifySt;
+    var verified = rawSt === "" || verifySt.toLowerCase() === String(statusWrite || "").trim().toLowerCase();
+    return {
+      ok: verified,
+      message: verified ? ("Input Exit Z" + exitRow + " → " + verifySt) : ("Input Exit Z" + exitRow + " nicht verifiziert")
+    };
   } catch (err) {
-    return "Input Exit Fehler: " + err.message;
+    return { ok: false, message: "Input Exit Fehler: " + err.message };
   }
 }
 
@@ -6270,8 +6403,9 @@ function nachbestellungTypShouldPrintWerkstattauftrag(typ) {
 
 function getNachbestellungRowTyp(sheet, sheetRow, nbLayout, lastCol) {
   var hdrData = sheet.getRange(nbLayout.headerRow, 1, 1, lastCol).getValues()[0];
-  var typCol = getColIndex(hdrData, ["typ"]);
+  var typCol = getColIndex(hdrData, ["artdernachbestellung", "art der nachbestellung"]);
   if (typCol === -1) typCol = getColIndex(hdrData, ["art", "bestellung"]);
+  if (typCol === -1) typCol = getColIndex(hdrData, ["typ"]);
   if (typCol === -1) return "";
   return String(sheet.getRange(sheetRow, typCol).getValue() || "").trim();
 }
