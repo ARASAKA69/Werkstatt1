@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol Exit Check Archive Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.0.1
+// @version      1.0.2
 // @description  Prüft Input Exit Stock-IDs in Carol Exit Check (API-Auto-Discovery + DOM-Fallback) für direkte Sheet-Archivierung
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
@@ -431,7 +431,12 @@
 
     function isCompletedStatusStr(s) {
         const n = String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
-        return n === 'completed' || n === 'complete' || n === 'done' || n === 'abgeschlossen' || n === 'fertiggestellt';
+        return n === 'completed' || n === 'complete' || n === 'done' || n === 'exit check completed' || n === 'abgeschlossen' || n === 'fertiggestellt';
+    }
+
+    function isCancelledStatusStr(s) {
+        const n = String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+        return n === 'cancelled' || n === 'canceled' || n === 'order cancelled' || n === 'order canceled' || n === 'storniert';
     }
 
     function summarizeEntries(entries) {
@@ -439,19 +444,24 @@
             return { verdict: 'not_found', completedCount: 0, totalCount: 0, statusText: '0 Treffer', orderDate: '' };
         }
         let comp = 0;
+        let canc = 0;
+        let active = 0;
         const statuses = [];
         let bestOrderDate = '';
         for (let i = 0; i < entries.length; i++) {
             const st = String(entries[i].status || '').trim();
             if (isCompletedStatusStr(st)) comp++;
+            else if (isCancelledStatusStr(st)) canc++;
+            else active++;
             if (st && statuses.indexOf(st) === -1) statuses.push(st);
             if (!bestOrderDate && entries[i].orderDate) bestOrderDate = entries[i].orderDate;
         }
         const total = entries.length;
-        if (comp === total) {
-            return { verdict: 'completed', completedCount: comp, totalCount: total, statusText: 'Completed', orderDate: bestOrderDate };
+        if (comp > 0 && active === 0) {
+            const label = canc > 0 ? ('Completed (' + comp + ' Comp, ' + canc + ' Canc)') : 'Completed';
+            return { verdict: 'completed', completedCount: comp, totalCount: total, statusText: label, orderDate: bestOrderDate };
         }
-        if (comp > 0) {
+        if (comp > 0 && active > 0) {
             return { verdict: 'mixed', completedCount: comp, totalCount: total, statusText: statuses.join(' / '), orderDate: bestOrderDate };
         }
         return { verdict: 'active', completedCount: 0, totalCount: total, statusText: statuses.join(' / ') || 'Aktiv', orderDate: bestOrderDate };
@@ -476,10 +486,10 @@
 
     function findStatusInObj(obj, depth) {
         if (!obj || typeof obj !== 'object' || depth > 2) return '';
-        const keys = ['status', 'state', 'exitCheckStatus', 'entryStatus', 'checkStatus', 'currentStatus'];
+        const keys = ['status', 'state', 'exitCheckStatus', 'exitCheckState', 'entryStatus', 'checkStatus', 'currentStatus', 'orderStatus', 'workflowStatus'];
         for (let i = 0; i < keys.length; i++) {
             const v = obj[keys[i]];
-            if (typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 40) return v.trim();
+            if (typeof v === 'string' && v.trim().length >= 2 && v.trim().length <= 45) return v.trim();
             if (v && typeof v === 'object') {
                 const sub = v.name || v.code || v.status || v.value || v.label;
                 if (typeof sub === 'string' && sub.trim()) return sub.trim();
@@ -571,23 +581,44 @@
             cardCandidates.push(el);
         }
 
-        const leafCards = cardCandidates.filter((el) => {
+        const leafInfoBoxes = cardCandidates.filter((el) => {
             for (let i = 0; i < cardCandidates.length; i++) {
                 if (cardCandidates[i] !== el && el.contains(cardCandidates[i])) return false;
             }
             return true;
         });
 
+        const fullCards = [];
+        for (let i = 0; i < leafInfoBoxes.length; i++) {
+            let cur = leafInfoBoxes[i];
+            let best = cur;
+            for (let up = 0; up < 6; up++) {
+                const parent = cur.parentElement;
+                if (!parent || parent === document.body || parent === document.documentElement) break;
+                const tag = (parent.tagName || '').toUpperCase();
+                if (tag === 'MAIN' || tag === 'BODY' || tag === 'HTML') break;
+                const pTxt = String(parent.innerText || '');
+                if (pTxt.length > 2200) break;
+                const allStockMatches = pTxt.match(/Stock:\s*[A-Z]{2}\d{4,8}\b/gi) || [];
+                if (allStockMatches.length !== 1) break;
+                if (/Exit\s+Check\s+List/i.test(pTxt) || /Results\s+per\s+page/i.test(pTxt)) break;
+                best = parent;
+                cur = parent;
+            }
+            if (fullCards.indexOf(best) === -1) fullCards.push(best);
+        }
+
         const entries = [];
-        for (let i = 0; i < leafCards.length; i++) {
-            const card = leafCards[i];
+        for (let i = 0; i < fullCards.length; i++) {
+            const card = fullCards[i];
             const txt = String(card.innerText || '').replace(/\u00a0/g, ' ');
             const lines = txt.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
             let status = '';
             const statusPatterns = [
                 /^(Completed|Abgeschlossen|Fertiggestellt)$/i,
-                /^(In\s+Progress|Open|Pending|Waiting|Scheduled|Not\s+Started|Draft|To\s+Do|Failed|Cancelled|Canceled|Rejected|Blocked|Ready|Started|Active|On\s+Hold|Offen|In\s+Bearbeitung|Storniert)$/i
+                /^(Cancelled|Canceled|Order\s+cancelled|Order\s+canceled|Storniert)$/i,
+                /^(In\s+Progress|Open|Pending|Waiting|Scheduled|Not\s+Started|Draft|To\s+Do|Failed|Rejected|Blocked|Ready|Started|Active|On\s+Hold|Offen|In\s+Bearbeitung|Paused|Delayed|Prepared|Ready\s+for\s+Handover|Handover\s+Ready)$/i
             ];
             for (let l = 0; l < lines.length; l++) {
                 for (let p = 0; p < statusPatterns.length; p++) {
@@ -599,17 +630,23 @@
                 if (status) break;
             }
             if (!status) {
-                const badges = card.querySelectorAll('[class*="badge" i], [class*="Badge" i], [class*="status" i], [class*="Status" i], [class*="chip" i], [class*="tag" i], [class*="pill" i]');
+                const badges = card.querySelectorAll('[class*="badge" i], [class*="Badge" i], [class*="status" i], [class*="Status" i], [class*="chip" i], [class*="tag" i], [class*="pill" i], span, div');
                 for (let b = 0; b < badges.length; b++) {
+                    if (badges[b].children && badges[b].children.length > 0) continue;
                     const bt = String(badges[b].textContent || '').trim();
-                    if (bt && bt.length <= 32 && !/stock|vin|location|destination|no action/i.test(bt)) {
-                        status = bt;
-                        break;
+                    if (!bt || bt.length > 36) continue;
+                    for (let p = 0; p < statusPatterns.length; p++) {
+                        if (statusPatterns[p].test(bt)) {
+                            status = bt;
+                            break;
+                        }
                     }
+                    if (status) break;
                 }
             }
-            if (!status && /No\s+action\s+possible/i.test(txt) && /\bCompleted\b/i.test(txt)) {
-                status = 'Completed';
+            if (!status) {
+                const mInline = txt.match(/\b(Completed|Cancelled|Canceled|In\s+Progress|Pending|Scheduled|Not\s+Started|Failed|Rejected|Open)\b/i);
+                if (mInline) status = mInline[1];
             }
 
             const odMatch = txt.match(/Order\s+date:\s*([^\n]+)/i);
