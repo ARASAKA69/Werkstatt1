@@ -464,6 +464,41 @@ function exitArchBuildDeleteRequests_(srcMeta, sortedRows) {
   return { requests: reqs, addedRows: addedRows };
 }
 
+function exitArchClearValidationsSafe_(range) {
+  if (!range) return;
+  try { range.clearDataValidations(); } catch (eClr) {}
+}
+
+function exitArchSetArchiveValues_(archiveSheet, destRow, count, width, values) {
+  const dest = archiveSheet.getRange(destRow, 1, count, width);
+  exitArchClearValidationsSafe_(dest);
+  try {
+    dest.setValues(values);
+  } catch (eVal) {
+    const msg = String(eVal && eVal.message ? eVal.message : eVal);
+    if (!/validier|validation|ungültig|invalid/i.test(msg)) throw eVal;
+    try {
+      const lastCol = Math.max(width, archiveSheet.getLastColumn(), 1);
+      const maxR = Math.max(archiveSheet.getMaxRows(), destRow + count - 1);
+      exitArchClearValidationsSafe_(archiveSheet.getRange(1, 1, maxR, lastCol));
+    } catch (eAll) {}
+    exitArchClearValidationsSafe_(dest);
+    dest.setValues(values);
+  }
+  return dest;
+}
+
+function exitArchStripArchiveValidations_(archiveMeta) {
+  if (!archiveMeta || !archiveMeta.sheet || archiveMeta.validationsStripped) return;
+  try {
+    const archiveSheet = archiveMeta.sheet;
+    const lastCol = Math.max(1, archiveMeta.maxCols || archiveSheet.getLastColumn());
+    const maxR = Math.max(2, archiveMeta.maxRows || archiveSheet.getMaxRows());
+    exitArchClearValidationsSafe_(archiveSheet.getRange(1, 1, maxR, lastCol));
+    archiveMeta.validationsStripped = true;
+  } catch (eStrip) {}
+}
+
 function exitArchAppendRowsToArchive_(archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus) {
   const width = Math.max(1, copyWidth);
   const archiveSheet = archiveMeta.sheet;
@@ -471,6 +506,7 @@ function exitArchAppendRowsToArchive_(archiveMeta, sortedRows, copyWidth, rowVal
     archiveSheet.insertColumnsAfter(archiveMeta.maxCols, width - archiveMeta.maxCols);
     archiveMeta.maxCols = width;
   }
+  exitArchStripArchiveValidations_(archiveMeta);
   const destRow = archiveMeta.nextDestRow;
   const count = sortedRows.length;
   const needRows = destRow + count - 1;
@@ -483,7 +519,7 @@ function exitArchAppendRowsToArchive_(archiveMeta, sortedRows, copyWidth, rowVal
     const rNo = sortedRows[i];
     allVals.push(exitArchPatchRowStatus_(exitArchFitRowWidth_(rowValuesByRow[rNo], width), rNo, patchStatus));
   }
-  archiveSheet.getRange(destRow, 1, count, width).setValues(allVals);
+  exitArchSetArchiveValues_(archiveSheet, destRow, count, width, allVals);
   return { destRow: destRow, count: count };
 }
 
@@ -545,13 +581,16 @@ function exitArchPrepareArchiveMeta_(ss, sourceSheet, archiveName, headerRow, mi
     archive.insertColumnsAfter(maxCols, minCols - maxCols);
     maxCols = minCols;
   }
-  return {
+  const meta = {
     sheet: archive,
     sheetId: archive.getSheetId(),
     nextDestRow: Math.max(lastRow + 1, lastRow >= 1 ? 2 : 1),
     maxRows: archive.getMaxRows(),
-    maxCols: maxCols
+    maxCols: maxCols,
+    validationsStripped: false
   };
+  exitArchStripArchiveValidations_(meta);
+  return meta;
 }
 
 function exitArchCommitDeletesBatch_(ssId, deleteJobs) {
@@ -596,6 +635,7 @@ function exitArchWriteAndDeletePreloaded_(sourceSheet, srcMeta, archiveMeta, sor
     archiveSheet.insertColumnsAfter(archiveMeta.maxCols, width - archiveMeta.maxCols);
     archiveMeta.maxCols = width;
   }
+  exitArchStripArchiveValidations_(archiveMeta);
 
   const totalNeeded = archiveMeta.nextDestRow + sortedRows.length - 1;
   if (archiveMeta.maxRows < totalNeeded) {
@@ -621,7 +661,7 @@ function exitArchWriteAndDeletePreloaded_(sourceSheet, srcMeta, archiveMeta, sor
       archiveSheet.insertRowsAfter(archiveMeta.maxRows, addA);
       archiveMeta.maxRows += addA;
     }
-    archiveSheet.getRange(destRow, 1, blk.count, width).setValues(blkVals);
+    exitArchSetArchiveValues_(archiveSheet, destRow, blk.count, width, blkVals);
 
     if (srcMeta.maxRows - blk.count <= srcMeta.frozen) {
       const addS = blk.count - (srcMeta.maxRows - srcMeta.frozen) + 1;
@@ -653,7 +693,7 @@ function exitArchWriteAndDeletePreloaded_(sourceSheet, srcMeta, archiveMeta, sor
           archiveSheet.insertRowsAfter(archiveMeta.maxRows, 1);
           archiveMeta.maxRows++;
         }
-        archiveSheet.getRange(oneDest, 1, 1, width).setValues([blkVals[r - blk.start]]);
+        exitArchSetArchiveValues_(archiveSheet, oneDest, 1, width, [blkVals[r - blk.start]]);
         if (srcMeta.maxRows - 1 <= srcMeta.frozen) {
           sourceSheet.insertRowsAfter(srcMeta.maxRows, 2);
           srcMeta.maxRows += 2;
