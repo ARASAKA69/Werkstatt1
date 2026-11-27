@@ -450,9 +450,12 @@
   </div>
 
   <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;">
       <span style="font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;">Protokoll</span>
-      <button type="button" class="btn btn-sm" id="btnClearLog" style="padding:2px 6px;font-size:10px;">Leeren</button>
+      <div style="display:flex;gap:4px;">
+        <button type="button" class="btn btn-sm" id="btnCopyLog" style="padding:2px 6px;font-size:10px;">📋 Kopieren</button>
+        <button type="button" class="btn btn-sm" id="btnClearLog" style="padding:2px 6px;font-size:10px;">Leeren</button>
+      </div>
     </div>
     <div class="log-box" id="logBox"></div>
   </div>
@@ -700,8 +703,57 @@
     div.className = 'log-line';
     div.textContent = '[' + ts + '] ' + msg;
     box.appendChild(div);
-    while (box.children.length > 120) box.removeChild(box.firstChild);
+    while (box.children.length > 400) box.removeChild(box.firstChild);
     box.scrollTop = box.scrollHeight;
+  }
+
+  function getLogText() {
+    var box = el('logBox');
+    var parts = [];
+    for (var i = 0; i < box.children.length; i++) parts.push(box.children[i].textContent || '');
+    return parts.join('\n');
+  }
+
+  function copyLogToClipboard() {
+    var text = getLogText();
+    if (!text) {
+      setBanner('Protokoll ist leer.', 'warn');
+      return;
+    }
+    function ok() {
+      setBanner('Protokoll kopiert (' + text.split('\n').length + ' Zeilen).', 'ok');
+    }
+    function fail() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ok();
+      } catch (e2) {
+        setBanner('Kopieren fehlgeschlagen — Text manuell markieren.', 'err');
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok).catch(fail);
+    } else {
+      fail();
+    }
+  }
+
+  function appendServerProgressLines(lines, seenCount) {
+    var seen = seenCount || 0;
+    if (!lines || !lines.length) return seen;
+    for (var i = seen; i < lines.length; i++) {
+      var ln = lines[i];
+      if (!ln) continue;
+      addLog('⚙ +' + (ln.t != null ? ln.t : '?') + 's ' + (ln.msg || ''));
+    }
+    return lines.length;
   }
 
   function setBanner(msg, tone) {
@@ -1113,8 +1165,32 @@
       idx += chunk.length;
       updateProgressPanel();
 
+      var jobId = 'job_' + Date.now() + '_' + state.archBatchIdx;
+      var seenProg = 0;
+      addLog('→ Server Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ' gestartet (' + chunk.length + ' Zeilen, job=' + jobId + ')…');
+
+      var pollTimer = setInterval(function () {
+        google.script.run
+          .withSuccessHandler(function (p) {
+            if (!p || !p.ok) return;
+            seenProg = appendServerProgressLines(p.lines, seenProg);
+            if (p.step) {
+              state.lastPhaseText = p.step;
+              updateProgressPanel();
+            }
+          })
+          .withFailureHandler(function () {})
+          .exitArchGetProgress(jobId);
+      }, 1200);
+
+      function stopPoll() {
+        try { clearInterval(pollTimer); } catch (eP) {}
+      }
+
       google.script.run
         .withSuccessHandler(function (res) {
+          stopPoll();
+          if (res && res.progressLines) seenProg = appendServerProgressLines(res.progressLines, seenProg);
           if (!res || !res.ok) {
             state.archiving = false;
             state.activePhase = 'error';
@@ -1156,6 +1232,7 @@
           runNextChunk();
         })
         .withFailureHandler(function (err) {
+          stopPoll();
           state.archiving = false;
           state.activePhase = 'error';
           var msg = err && err.message ? err.message : String(err);
@@ -1165,9 +1242,10 @@
           renderList();
           if (onFinished) onFinished();
         })
-        .exitArchArchiveBatch({ targets: chunk, alsoArchiveNb: alsoNb });
+        .exitArchArchiveBatch({ targets: chunk, alsoArchiveNb: alsoNb, jobId: jobId });
     }
 
+    addLog('Archivierung gestartet · ' + targets.length + ' Zeilen in ' + state.archBatchCount + ' Batch(es), alsoNb=' + alsoNb);
     runNextChunk();
   }
 
@@ -1377,6 +1455,7 @@
     window.open('https://carol.autohero.com/en-GB/exit-check/entries?exit_arch_worker=1', 'carolExitArchiveWorker');
   });
 
+  el('btnCopyLog').addEventListener('click', copyLogToClipboard);
   el('btnClearLog').addEventListener('click', function () {
     el('logBox').innerHTML = '';
   });
