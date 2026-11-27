@@ -1061,7 +1061,7 @@
       if (onFinished) onFinished();
       return;
     }
-    var chunkSize = 20;
+    var chunkSize = 50;
     state.archiving = true;
     state.abortArchive = false;
     state.activePhase = 'arch';
@@ -1144,9 +1144,14 @@
           var tmStr = '';
           if (res.timings) {
             var tm = res.timings;
-            tmStr = ' [⏱ lock=' + (tm.lockMs / 1000).toFixed(1) + 's open=' + (tm.openMs / 1000).toFixed(1) + 's read=' + (tm.readExitMs / 1000).toFixed(1) + 's exit=' + (tm.moveExitMs / 1000).toFixed(1) + 's nb=' + (tm.nbMs / 1000).toFixed(1) + 's dash=' + (tm.dashMs / 1000).toFixed(1) + 's total=' + (tm.totalMs / 1000).toFixed(1) + 's]';
+            var apiTag = tm.apiMode ? (' api=' + tm.apiMode) : '';
+            if (tm.appendMs != null) {
+              tmStr = ' [⏱ rExit=' + (tm.readExitMs / 1000).toFixed(1) + 's rNB=' + (tm.readNbMs / 1000).toFixed(1) + 's rDash=' + (tm.readDashMs / 1000).toFixed(1) + 's | append=' + (tm.appendMs / 1000).toFixed(1) + 's delete=' + (tm.deleteMs / 1000).toFixed(1) + 's' + apiTag + ' | total=' + (tm.totalMs / 1000).toFixed(1) + 's]';
+            } else {
+              tmStr = ' [⏱ rExit=' + (tm.readExitMs / 1000).toFixed(1) + 's rNB=' + (tm.readNbMs / 1000).toFixed(1) + 's rDash=' + (tm.readDashMs / 1000).toFixed(1) + 's | wExit=' + (tm.writeExitMs / 1000).toFixed(1) + 's wNB=' + (tm.writeNbMs / 1000).toFixed(1) + 's wDash=' + (tm.writeDashMs / 1000).toFixed(1) + 's | total=' + (tm.totalMs / 1000).toFixed(1) + 's]';
+            }
           }
-          addLog('Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ': Archiviert=' + (res.exitMoved || 0) + ', NB=' + (res.nbMoved || 0) + (res.statusOnlyCount ? ', Nur Status (Spalte B geschützt)=' + res.statusOnlyCount : '') + '.' + tmStr);
+          addLog('Batch ' + state.archBatchIdx + '/' + state.archBatchCount + ': Exit=' + (res.exitMoved || 0) + ', NB=' + (res.nbMoved || 0) + ', Dash=' + (res.dashMoved || 0) + (res.statusOnlyCount ? ', Nur Status (B geschützt)=' + res.statusOnlyCount : '') + '.' + tmStr);
           renderList();
           runNextChunk();
         })

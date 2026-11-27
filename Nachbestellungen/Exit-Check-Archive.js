@@ -80,7 +80,7 @@ function exitArchFindHeaderCol_(hdr, exactList, containsList, fallbackCol) {
   return fallbackCol;
 }
 
-function exitArchDetectEntryIdCol_(sheet, headerRow, fallbackCol) {
+function exitArchDetectEntryIdCol_(sheet, headerRow, fallbackCol, preloadedGrid) {
   if (typeof getEntryIdCol === "function") {
     try {
       const col = getEntryIdCol(sheet);
@@ -88,14 +88,16 @@ function exitArchDetectEntryIdCol_(sheet, headerRow, fallbackCol) {
     } catch (e) {}
   }
   const lastCol = Math.max(1, sheet.getLastColumn());
-  const scanRows = Math.min(Math.max(headerRow || 2, 5), sheet.getLastRow());
-  if (scanRows >= 1) {
-    const hdrGrid = sheet.getRange(1, 1, scanRows, lastCol).getValues();
-    for (let r = 0; r < hdrGrid.length; r++) {
-      for (let c = 0; c < hdrGrid[r].length; c++) {
-        const hc = exitArchNormCompact_(hdrGrid[r][c]);
-        if (hc === "entryid" || hc.indexOf("entryid") !== -1) return c + 1;
-      }
+  const hdrGrid = preloadedGrid && preloadedGrid.length
+    ? preloadedGrid
+    : (function () {
+        const scanRows = Math.min(Math.max(headerRow || 2, 5), sheet.getLastRow());
+        return scanRows >= 1 ? sheet.getRange(1, 1, scanRows, lastCol).getValues() : [];
+      })();
+  for (let r = 0; r < hdrGrid.length; r++) {
+    for (let c = 0; c < hdrGrid[r].length; c++) {
+      const hc = exitArchNormCompact_(hdrGrid[r][c]);
+      if (hc === "entryid" || hc.indexOf("entryid") !== -1) return c + 1;
     }
   }
   const lastRow = sheet.getLastRow();
@@ -125,7 +127,9 @@ function exitArchGetInputExitLayout_(sheet) {
   const headerRow = 2;
   const dataStartRow = 3;
   const lastCol = Math.max(1, sheet.getLastColumn());
-  const hdr = sheet.getLastRow() >= headerRow ? sheet.getRange(headerRow, 1, 1, lastCol).getValues()[0] : [];
+  const scanRows = Math.min(Math.max(headerRow, 5), Math.max(1, sheet.getLastRow()));
+  const grid = sheet.getRange(1, 1, scanRows, lastCol).getValues();
+  const hdr = grid.length >= headerRow ? grid[headerRow - 1] : [];
   return {
     headerRow: headerRow,
     dataStartRow: dataStartRow,
@@ -138,7 +142,7 @@ function exitArchGetInputExitLayout_(sheet) {
     bearbeiterCol: exitArchFindHeaderCol_(hdr, ["bearbeiter", "besteller"], [], 6),
     statusCol: exitArchFindHeaderCol_(hdr, ["status"], [], 11),
     statusDateCol: exitArchFindHeaderCol_(hdr, ["statusänderung", "statusanderung", "statusaenderung"], ["statusänderung", "statusaenderung"], 12),
-    entryIdCol: exitArchDetectEntryIdCol_(sheet, headerRow, 27)
+    entryIdCol: exitArchDetectEntryIdCol_(sheet, headerRow, 27, grid)
   };
 }
 
@@ -170,7 +174,7 @@ function exitArchGetNbLayout_(sheet) {
     stockCol: exitArchFindHeaderCol_(hdr, ["stock id", "stockid"], ["stockid"], 2),
     statusCol: exitArchFindHeaderCol_(hdr, ["status"], [], 11),
     statusDateCol: exitArchFindHeaderCol_(hdr, ["statusänderung", "statusanderung", "statusaenderung"], ["statusänderung", "statusaenderung"], 12),
-    entryIdCol: exitArchDetectEntryIdCol_(sheet, headerRow, 15)
+    entryIdCol: exitArchDetectEntryIdCol_(sheet, headerRow, 15, grid)
   };
 }
 
@@ -372,80 +376,269 @@ function exitArchPatchRowStatus_(rowArr, rowNo, patchStatus) {
   return rowArr;
 }
 
-function exitArchMoveRowsWithValues_(sourceSheet, archiveSheet, sortedRows, copyWidth, verifyCol, expectedKeysByRow, verifyNormFn, rowValuesByRow, patchStatus) {
-  if (!sortedRows || !sortedRows.length) return { moved: 0, movedRows: [], blockedRows: [], shiftedRows: [] };
-  const width = Math.max(1, copyWidth || sourceSheet.getLastColumn());
-  if (archiveSheet.getMaxColumns() < width) {
-    archiveSheet.insertColumnsAfter(archiveSheet.getMaxColumns(), width - archiveSheet.getMaxColumns());
+function exitArchReadSheetMeta_(sheet) {
+  return {
+    sheetId: sheet.getSheetId(),
+    lastRow: sheet.getLastRow(),
+    maxRows: sheet.getMaxRows(),
+    maxCols: sheet.getMaxColumns(),
+    frozen: sheet.getFrozenRows()
+  };
+}
+
+function exitArchCallSheetsBatchUpdate_(ssId, requests) {
+  if (!requests || !requests.length) return { ok: true, mode: "none" };
+  if (typeof Sheets !== "undefined" && Sheets.Spreadsheets && typeof Sheets.Spreadsheets.batchUpdate === "function") {
+    try {
+      Sheets.Spreadsheets.batchUpdate({ requests: requests }, ssId);
+      return { ok: true, mode: "adv" };
+    } catch (eAdv) {
+      const msg = String(eAdv && eAdv.message ? eAdv.message : eAdv);
+      return {
+        ok: false,
+        mode: "adv",
+        isProtected: /protected|geschützt|edit a protected/i.test(msg),
+        error: msg
+      };
+    }
+  }
+  try {
+    const url = "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(ssId) + ":batchUpdate";
+    const resp = UrlFetchApp.fetch(url, {
+      method: "post",
+      contentType: "application/json",
+      headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
+      payload: JSON.stringify({ requests: requests }),
+      muteHttpExceptions: true
+    });
+    const code = resp.getResponseCode();
+    if (code >= 200 && code < 300) {
+      return { ok: true, mode: "rest" };
+    }
+    const body = String(resp.getContentText() || "");
+    return {
+      ok: false,
+      mode: "rest",
+      code: code,
+      isProtected: code === 400 && /protected|geschützt|edit a protected/i.test(body),
+      error: "HTTP " + code + ": " + body.slice(0, 220)
+    };
+  } catch (eFetch) {
+    return {
+      ok: false,
+      mode: "rest",
+      isProtected: false,
+      error: String(eFetch && eFetch.message ? eFetch.message : eFetch)
+    };
+  }
+}
+
+function exitArchBuildDeleteRequests_(srcMeta, sortedRows) {
+  const reqs = [];
+  let addedRows = 0;
+  if (!sortedRows || !sortedRows.length) return { requests: reqs, addedRows: 0 };
+  if (srcMeta.maxRows - sortedRows.length <= srcMeta.frozen) {
+    addedRows = sortedRows.length - (srcMeta.maxRows - srcMeta.frozen) + 1;
+    reqs.push({
+      appendDimension: {
+        sheetId: srcMeta.sheetId,
+        dimension: "ROWS",
+        length: addedRows
+      }
+    });
+  }
+  const blocks = exitArchBuildContiguousBlocks_(sortedRows);
+  for (let d = blocks.length - 1; d >= 0; d--) {
+    const blk = blocks[d];
+    reqs.push({
+      deleteDimension: {
+        range: {
+          sheetId: srcMeta.sheetId,
+          dimension: "ROWS",
+          startIndex: blk.start - 1,
+          endIndex: blk.start - 1 + blk.count
+        }
+      }
+    });
+  }
+  return { requests: reqs, addedRows: addedRows };
+}
+
+function exitArchAppendRowsToArchive_(archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus) {
+  const width = Math.max(1, copyWidth);
+  const archiveSheet = archiveMeta.sheet;
+  if (archiveMeta.maxCols < width) {
+    archiveSheet.insertColumnsAfter(archiveMeta.maxCols, width - archiveMeta.maxCols);
+    archiveMeta.maxCols = width;
+  }
+  const destRow = archiveMeta.nextDestRow;
+  const count = sortedRows.length;
+  const needRows = destRow + count - 1;
+  if (archiveMeta.maxRows < needRows) {
+    archiveSheet.insertRowsAfter(archiveMeta.maxRows, needRows - archiveMeta.maxRows);
+    archiveMeta.maxRows = needRows;
+  }
+  const allVals = [];
+  for (let i = 0; i < count; i++) {
+    const rNo = sortedRows[i];
+    allVals.push(exitArchPatchRowStatus_(exitArchFitRowWidth_(rowValuesByRow[rNo], width), rNo, patchStatus));
+  }
+  archiveSheet.getRange(destRow, 1, count, width).setValues(allVals);
+  return { destRow: destRow, count: count };
+}
+
+function exitArchRollbackArchiveRows_(archiveMeta, destRow, count) {
+  if (!archiveMeta || !count) return;
+  try {
+    archiveMeta.sheet.deleteRows(destRow, count);
+    archiveMeta.maxRows -= count;
+    SpreadsheetApp.flush();
+  } catch (eRb) {}
+}
+
+function exitArchMoveSheetFast_(ssId, sourceSheet, srcMeta, archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus, apiInfo) {
+  if (!sortedRows || !sortedRows.length) return { moved: 0, movedRows: [], blockedRows: [] };
+  const app = exitArchAppendRowsToArchive_(archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus);
+  SpreadsheetApp.flush();
+
+  const built = exitArchBuildDeleteRequests_(srcMeta, sortedRows);
+  const res = exitArchCallSheetsBatchUpdate_(ssId, built.requests);
+
+  if (res.ok) {
+    if (apiInfo) apiInfo.mode = res.mode;
+    archiveMeta.nextDestRow += app.count;
+    srcMeta.maxRows += built.addedRows - sortedRows.length;
+    return { moved: sortedRows.length, movedRows: sortedRows.slice(), blockedRows: [] };
+  }
+
+  exitArchRollbackArchiveRows_(archiveMeta, app.destRow, app.count);
+
+  if (res.isProtected) {
+    if (apiInfo) apiInfo.mode = res.mode;
+    if (sortedRows.length === 1) {
+      return { moved: 0, movedRows: [], blockedRows: [sortedRows[0]] };
+    }
+    const mid = Math.floor(sortedRows.length / 2);
+    const bottomHalf = sortedRows.slice(mid);
+    const topHalf = sortedRows.slice(0, mid);
+    const botRes = exitArchMoveSheetFast_(ssId, sourceSheet, srcMeta, archiveMeta, bottomHalf, copyWidth, rowValuesByRow, patchStatus, apiInfo);
+    const topRes = exitArchMoveSheetFast_(ssId, sourceSheet, srcMeta, archiveMeta, topHalf, copyWidth, rowValuesByRow, patchStatus, apiInfo);
+    return {
+      moved: botRes.moved + topRes.moved,
+      movedRows: topRes.movedRows.concat(botRes.movedRows),
+      blockedRows: topRes.blockedRows.concat(botRes.blockedRows)
+    };
+  }
+
+  if (apiInfo) {
+    apiInfo.mode = "fallback";
+    apiInfo.fallbackReason = res.error || "api_error";
+  }
+  return exitArchWriteAndDeletePreloaded_(sourceSheet, srcMeta, archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus);
+}
+
+function exitArchPrepareArchiveMeta_(ss, sourceSheet, archiveName, headerRow, minCols) {
+  const archive = exitArchEnsureArchiveSheet_(ss, sourceSheet, archiveName, headerRow);
+  const lastRow = archive.getLastRow();
+  let maxCols = archive.getMaxColumns();
+  if (minCols > maxCols) {
+    archive.insertColumnsAfter(maxCols, minCols - maxCols);
+    maxCols = minCols;
+  }
+  return {
+    sheet: archive,
+    sheetId: archive.getSheetId(),
+    nextDestRow: Math.max(lastRow + 1, lastRow >= 1 ? 2 : 1),
+    maxRows: archive.getMaxRows(),
+    maxCols: maxCols
+  };
+}
+
+function exitArchCommitDeletesBatch_(ssId, deleteJobs) {
+  const requests = [];
+  const metas = [];
+  for (let i = 0; i < deleteJobs.length; i++) {
+    const job = deleteJobs[i];
+    if (!job || !job.rows || !job.rows.length || !job.srcMeta) continue;
+    const built = exitArchBuildDeleteRequests_(job.srcMeta, job.rows);
+    for (let r = 0; r < built.requests.length; r++) requests.push(built.requests[r]);
+    metas.push({ srcMeta: job.srcMeta, rows: job.rows, addedRows: built.addedRows });
+  }
+  if (!requests.length) return { ok: true, mode: "none" };
+  const res = exitArchCallSheetsBatchUpdate_(ssId, requests);
+  if (res.ok) {
+    for (let i = 0; i < metas.length; i++) {
+      metas[i].srcMeta.maxRows += metas[i].addedRows - metas[i].rows.length;
+    }
+  }
+  return res;
+}
+
+function exitArchReadMatchedRowValues_(sheet, sortedRows, width) {
+  const out = {};
+  if (!sortedRows || !sortedRows.length) return out;
+  const blocks = exitArchBuildContiguousBlocks_(sortedRows);
+  for (let b = 0; b < blocks.length; b++) {
+    const blk = blocks[b];
+    const grid = sheet.getRange(blk.start, 1, blk.count, width).getValues();
+    for (let i = 0; i < grid.length; i++) {
+      out[blk.start + i] = grid[i];
+    }
+  }
+  return out;
+}
+
+function exitArchWriteAndDeletePreloaded_(sourceSheet, srcMeta, archiveMeta, sortedRows, copyWidth, rowValuesByRow, patchStatus) {
+  if (!sortedRows || !sortedRows.length) return { moved: 0, movedRows: [], blockedRows: [] };
+  const width = Math.max(1, copyWidth);
+  const archiveSheet = archiveMeta.sheet;
+  if (archiveMeta.maxCols < width) {
+    archiveSheet.insertColumnsAfter(archiveMeta.maxCols, width - archiveMeta.maxCols);
+    archiveMeta.maxCols = width;
+  }
+
+  const totalNeeded = archiveMeta.nextDestRow + sortedRows.length - 1;
+  if (archiveMeta.maxRows < totalNeeded) {
+    archiveSheet.insertRowsAfter(archiveMeta.maxRows, totalNeeded - archiveMeta.maxRows);
+    archiveMeta.maxRows = totalNeeded;
   }
 
   const blocks = exitArchBuildContiguousBlocks_(sortedRows);
   const movedRows = [];
   const blockedRows = [];
-  const shiftedRows = [];
-
-  const archLastRow = archiveSheet.getLastRow();
-  let nextDestRow = Math.max(archLastRow + 1, archLastRow >= 1 ? 2 : 1);
-  let archMaxRows = archiveSheet.getMaxRows();
-  const totalNeeded = nextDestRow + sortedRows.length - 1;
-  if (archMaxRows < totalNeeded) {
-    archiveSheet.insertRowsAfter(archMaxRows, totalNeeded - archMaxRows);
-    archMaxRows = totalNeeded;
-  }
-
-  const frozen = sourceSheet.getFrozenRows();
-  let srcMaxRows = sourceSheet.getMaxRows();
 
   for (let d = blocks.length - 1; d >= 0; d--) {
     const blk = blocks[d];
-    if (verifyCol && expectedKeysByRow) {
-      const okLive = exitArchVerifyBlockStillMatches_(sourceSheet, blk.start, blk.count, verifyCol, expectedKeysByRow, verifyNormFn);
-      if (!okLive) {
-        for (let r = blk.start; r < blk.start + blk.count; r++) shiftedRows.push(r);
-        continue;
-      }
+    const blkVals = [];
+    for (let i = 0; i < blk.count; i++) {
+      const rNo = blk.start + i;
+      blkVals.push(exitArchPatchRowStatus_(exitArchFitRowWidth_(rowValuesByRow[rNo], width), rNo, patchStatus));
     }
 
-    let blkVals = null;
-    if (rowValuesByRow) {
-      blkVals = [];
-      for (let i = 0; i < blk.count; i++) {
-        const rNo = blk.start + i;
-        blkVals.push(exitArchPatchRowStatus_(exitArchFitRowWidth_(rowValuesByRow[rNo], width), rNo, patchStatus));
-      }
-    } else {
-      const rawBlk = sourceSheet.getRange(blk.start, 1, blk.count, width).getValues();
-      blkVals = [];
-      for (let i = 0; i < rawBlk.length; i++) {
-        const rNo = blk.start + i;
-        blkVals.push(exitArchPatchRowStatus_(exitArchFitRowWidth_(rawBlk[i], width), rNo, patchStatus));
-      }
-    }
-
-    const destRow = nextDestRow;
-    if (archMaxRows < destRow + blk.count - 1) {
-      const addA = destRow + blk.count - 1 - archMaxRows;
-      archiveSheet.insertRowsAfter(archMaxRows, addA);
-      archMaxRows += addA;
+    const destRow = archiveMeta.nextDestRow;
+    if (archiveMeta.maxRows < destRow + blk.count - 1) {
+      const addA = destRow + blk.count - 1 - archiveMeta.maxRows;
+      archiveSheet.insertRowsAfter(archiveMeta.maxRows, addA);
+      archiveMeta.maxRows += addA;
     }
     archiveSheet.getRange(destRow, 1, blk.count, width).setValues(blkVals);
 
-    if (srcMaxRows - blk.count <= frozen) {
-      const addS = blk.count - (srcMaxRows - frozen) + 1;
-      sourceSheet.insertRowsAfter(srcMaxRows, addS);
-      srcMaxRows += addS;
+    if (srcMeta.maxRows - blk.count <= srcMeta.frozen) {
+      const addS = blk.count - (srcMeta.maxRows - srcMeta.frozen) + 1;
+      sourceSheet.insertRowsAfter(srcMeta.maxRows, addS);
+      srcMeta.maxRows += addS;
     }
 
     let deletedBlock = false;
     try {
       sourceSheet.deleteRows(blk.start, blk.count);
       deletedBlock = true;
-      srcMaxRows -= blk.count;
-      nextDestRow += blk.count;
+      srcMeta.maxRows -= blk.count;
+      archiveMeta.nextDestRow += blk.count;
     } catch (eDel) {
       try {
         archiveSheet.deleteRows(destRow, blk.count);
-        archMaxRows -= blk.count;
+        archiveMeta.maxRows -= blk.count;
       } catch (eRb) {}
     }
 
@@ -455,33 +648,25 @@ function exitArchMoveRowsWithValues_(sourceSheet, archiveSheet, sortedRows, copy
       blockedRows.push(blk.start);
     } else {
       for (let r = blk.start + blk.count - 1; r >= blk.start; r--) {
-        if (verifyCol && expectedKeysByRow) {
-          const okOne = exitArchVerifyBlockStillMatches_(sourceSheet, r, 1, verifyCol, expectedKeysByRow, verifyNormFn);
-          if (!okOne) {
-            shiftedRows.push(r);
-            continue;
-          }
+        const oneDest = archiveMeta.nextDestRow;
+        if (archiveMeta.maxRows < oneDest) {
+          archiveSheet.insertRowsAfter(archiveMeta.maxRows, 1);
+          archiveMeta.maxRows++;
         }
-        const oneDest = nextDestRow;
-        if (archMaxRows < oneDest) {
-          archiveSheet.insertRowsAfter(archMaxRows, 1);
-          archMaxRows++;
-        }
-        const oneIdx = r - blk.start;
-        archiveSheet.getRange(oneDest, 1, 1, width).setValues([blkVals[oneIdx]]);
-        if (srcMaxRows - 1 <= frozen) {
-          sourceSheet.insertRowsAfter(srcMaxRows, 2);
-          srcMaxRows += 2;
+        archiveSheet.getRange(oneDest, 1, 1, width).setValues([blkVals[r - blk.start]]);
+        if (srcMeta.maxRows - 1 <= srcMeta.frozen) {
+          sourceSheet.insertRowsAfter(srcMeta.maxRows, 2);
+          srcMeta.maxRows += 2;
         }
         try {
           sourceSheet.deleteRow(r);
-          srcMaxRows--;
-          nextDestRow++;
+          srcMeta.maxRows--;
+          archiveMeta.nextDestRow++;
           movedRows.push(r);
         } catch (eOne) {
           try {
             archiveSheet.deleteRow(oneDest);
-            archMaxRows--;
+            archiveMeta.maxRows--;
           } catch (eRbOne) {}
           blockedRows.push(r);
         }
@@ -489,7 +674,7 @@ function exitArchMoveRowsWithValues_(sourceSheet, archiveSheet, sortedRows, copy
     }
   }
 
-  return { moved: movedRows.length, movedRows: movedRows, blockedRows: blockedRows, shiftedRows: shiftedRows };
+  return { moved: movedRows.length, movedRows: movedRows, blockedRows: blockedRows };
 }
 
 function exitArchApplyStatusToBlocks_(sheet, sortedRows, statusCol, statusDateCol, rowStatusMap, fallbackStatus, nowDate) {
@@ -663,13 +848,14 @@ function exitArchArchiveBatch(payload) {
   try {
     const ss = exitArchGetSpreadsheet_();
     if (!ss) return { ok: false, error: "Hauptmappe nicht erreichbar." };
+    const ssId = ss.getId();
     const exitSheet = ss.getSheetByName(EXIT_ARCH_INPUT_SHEET);
     if (!exitSheet) return { ok: false, error: "Tab 'Input Exit' nicht gefunden." };
     const tOpen = Date.now();
 
     const lo = exitArchGetInputExitLayout_(exitSheet);
-    const lastRow = exitSheet.getLastRow();
-    if (lastRow < lo.dataStartRow) {
+    const exitMeta = exitArchReadSheetMeta_(exitSheet);
+    if (exitMeta.lastRow < lo.dataStartRow) {
       return { ok: true, exitMoved: 0, nbMoved: 0, dashMoved: 0, archivedStockIds: [], missingTargets: rawTargets.length };
     }
 
@@ -689,16 +875,16 @@ function exitArchArchiveBatch(payload) {
       if (!eid && !sig && sid) wantedStocksAll[sid] = stVal;
     }
 
-    const numRows = lastRow - lo.dataStartRow + 1;
-    const readCols = Math.min(Math.max(lo.lastCol, lo.entryIdCol, lo.statusDateCol), exitSheet.getMaxColumns());
+    const numRows = exitMeta.lastRow - lo.dataStartRow + 1;
+    const readCols = Math.min(Math.max(lo.lastCol, lo.entryIdCol, lo.statusDateCol), exitMeta.maxCols);
     const vals = exitSheet.getRange(lo.dataStartRow, 1, numRows, readCols).getValues();
-    const tReadExit = Date.now();
 
     const now = new Date();
     const matchedExitRows = [];
     const exitRowStatusMap = {};
     const exitRowInfo = {};
     const exitRowValsByRow = {};
+    const matchedEntryIds = {};
 
     for (let i = 0; i < vals.length; i++) {
       const rowNum = lo.dataStartRow + i;
@@ -720,7 +906,9 @@ function exitArchArchiveBatch(payload) {
       exitRowStatusMap[rowNum] = targetStatus;
       exitRowInfo[rowNum] = { stockId: stockId, entryId: entryId, targetStatus: targetStatus };
       exitRowValsByRow[rowNum] = vals[i];
+      if (entryId) matchedEntryIds[entryId] = targetStatus;
     }
+    const tReadExit = Date.now();
 
     if (!matchedExitRows.length) {
       return {
@@ -735,143 +923,66 @@ function exitArchArchiveBatch(payload) {
       };
     }
 
-    const exitVerifyByRow = {};
-    for (let i = 0; i < matchedExitRows.length; i++) {
-      const rNo = matchedExitRows[i];
-      exitVerifyByRow[rNo] = exitRowInfo[rNo].stockId;
-    }
+    const matchedEidKeys = Object.keys(matchedEntryIds);
 
-    const exitArchive = exitArchRunStep_("Input Exit_Archiv · Blatt prüfen/erstellen", null, function () {
-      return exitArchEnsureArchiveSheet_(ss, exitSheet, EXIT_ARCH_INPUT_ARCHIVE, lo.headerRow);
-    });
-    const exitRes = exitArchMoveRowsWithValues_(
-      exitSheet,
-      exitArchive,
-      matchedExitRows,
-      readCols,
-      lo.stockCol,
-      exitVerifyByRow,
-      exitArchNormStock_,
-      exitRowValsByRow,
-      {
-        statusCol: lo.statusCol,
-        statusDateCol: lo.statusDateCol,
-        rowStatusMap: exitRowStatusMap,
-        fallbackStatus: EXIT_ARCH_STATUS_VALUE,
-        nowDate: now
-      }
-    );
-    const exitMoved = exitRes.moved;
+    let nbSheet = null;
+    let nbLo = null;
+    let nbMeta = null;
+    let nbWidth = 0;
+    const matchedNbRows = [];
+    const nbRowEidMap = {};
+    const nbRowStatusMap = {};
+    let nbRowValsByRow = {};
 
-    if (exitRes.blockedRows.length) {
-      const sortedBlockedExit = exitRes.blockedRows.slice().sort(function (a, b) { return a - b; });
-      exitArchRunStep_("Input Exit · Status setzen (geschützte Zeilen)", exitSheet, function () {
-        exitArchApplyStatusToBlocks_(exitSheet, sortedBlockedExit, lo.statusCol, lo.statusDateCol, exitRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
-      });
-    }
-    const tMoveExit = Date.now();
-
-    const movedEntryIds = {};
-    const allStatusEntryIds = {};
-    const movedStockSet = {};
-    const statusOnlyStockSet = {};
-
-    for (let i = 0; i < exitRes.movedRows.length; i++) {
-      const info = exitRowInfo[exitRes.movedRows[i]] || {};
-      if (info.entryId) {
-        movedEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
-        allStatusEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
-      }
-      if (info.stockId) movedStockSet[info.stockId] = true;
-    }
-    for (let i = 0; i < exitRes.blockedRows.length; i++) {
-      const info = exitRowInfo[exitRes.blockedRows[i]] || {};
-      if (info.entryId) allStatusEntryIds[info.entryId] = info.targetStatus || EXIT_ARCH_STATUS_VALUE;
-      if (info.stockId) statusOnlyStockSet[info.stockId] = true;
-    }
-
-    let nbMoved = 0;
-    const allEidKeys = Object.keys(allStatusEntryIds);
-    if (alsoArchiveNb && allEidKeys.length) {
-      const nbSheet = ss.getSheetByName(EXIT_ARCH_NB_SHEET);
+    if (alsoArchiveNb && matchedEidKeys.length) {
+      nbSheet = ss.getSheetByName(EXIT_ARCH_NB_SHEET);
       if (nbSheet && nbSheet.getLastRow() >= 2) {
-        const nbLo = exitArchGetNbLayout_(nbSheet);
-        if (nbSheet.getLastRow() >= nbLo.dataStartRow && nbLo.entryIdCol <= nbSheet.getMaxColumns()) {
-          const nbCount = nbSheet.getLastRow() - nbLo.dataStartRow + 1;
+        nbLo = exitArchGetNbLayout_(nbSheet);
+        nbMeta = exitArchReadSheetMeta_(nbSheet);
+        if (nbMeta.lastRow >= nbLo.dataStartRow && nbLo.entryIdCol <= nbMeta.maxCols) {
+          const nbCount = nbMeta.lastRow - nbLo.dataStartRow + 1;
           const nbEids = nbSheet.getRange(nbLo.dataStartRow, nbLo.entryIdCol, nbCount, 1).getValues();
-          const movableNbRows = [];
-          const statusOnlyNbRows = [];
-          const nbRowStatusMap = {};
-          const nbVerifyByRow = {};
-
           for (let i = 0; i < nbEids.length; i++) {
             const eid = String(nbEids[i][0] || "").trim();
-            if (!eid || !allStatusEntryIds[eid]) continue;
+            if (!eid || !matchedEntryIds[eid]) continue;
             const nbRowNo = nbLo.dataStartRow + i;
-            nbRowStatusMap[nbRowNo] = allStatusEntryIds[eid];
-            nbVerifyByRow[nbRowNo] = eid;
-            if (movedEntryIds[eid]) movableNbRows.push(nbRowNo);
-            else statusOnlyNbRows.push(nbRowNo);
+            matchedNbRows.push(nbRowNo);
+            nbRowEidMap[nbRowNo] = eid;
+            nbRowStatusMap[nbRowNo] = matchedEntryIds[eid];
           }
-
-          let nbBlocked = [];
-          if (movableNbRows.length) {
-            const nbArchive = exitArchRunStep_("Nachbestellung_Archiv · Blatt prüfen/erstellen", null, function () {
-              return exitArchEnsureArchiveSheet_(ss, nbSheet, EXIT_ARCH_NB_ARCHIVE, nbLo.headerRow);
-            });
-            const nbWidth = Math.min(Math.max(nbLo.lastCol, nbLo.entryIdCol, nbLo.statusDateCol), nbSheet.getMaxColumns());
-            const nbRes = exitArchMoveRowsWithValues_(
-              nbSheet,
-              nbArchive,
-              movableNbRows,
-              nbWidth,
-              nbLo.entryIdCol,
-              nbVerifyByRow,
-              null,
-              null,
-              {
-                statusCol: nbLo.statusCol,
-                statusDateCol: nbLo.statusDateCol,
-                rowStatusMap: nbRowStatusMap,
-                fallbackStatus: EXIT_ARCH_STATUS_VALUE,
-                nowDate: now
-              }
-            );
-            nbMoved = nbRes.moved;
-            nbBlocked = nbRes.blockedRows || [];
-          }
-
-          const stayNbRows = statusOnlyNbRows.concat(nbBlocked);
-          if (stayNbRows.length) {
-            stayNbRows.sort(function (a, b) { return a - b; });
-            exitArchRunStep_("Nachbestellung · Status setzen", nbSheet, function () {
-              exitArchApplyStatusToBlocks_(nbSheet, stayNbRows, nbLo.statusCol, nbLo.statusDateCol, nbRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
-            });
+          if (matchedNbRows.length) {
+            nbWidth = Math.min(Math.max(nbLo.lastCol, nbLo.entryIdCol, nbLo.statusDateCol), nbMeta.maxCols);
+            nbRowValsByRow = exitArchReadMatchedRowValues_(nbSheet, matchedNbRows, nbWidth);
           }
         }
       }
     }
-    const tNb = Date.now();
+    const tReadNb = Date.now();
 
-    let dashMoved = 0;
-    const movableEidList = Object.keys(movedEntryIds);
-    if (movableEidList.length) {
-      const dashSheet = ss.getSheetByName(EXIT_ARCH_DASH_SHEET);
+    let dashSheet = null;
+    let dashHeaderRow = 1;
+    let dashMeta = null;
+    let dashWidth = 0;
+    const matchedDashRows = [];
+    const dashRowEidMap = {};
+    let dashRowValsByRow = {};
+
+    if (matchedEidKeys.length) {
+      dashSheet = ss.getSheetByName(EXIT_ARCH_DASH_SHEET);
       if (dashSheet && dashSheet.getLastRow() >= 2) {
         let dashStart = 2;
-        let dashHeaderRow = 1;
         let dashEidCol = 15;
-        let dashWidth = dashSheet.getLastColumn();
+        dashWidth = dashSheet.getLastColumn();
         if (typeof getDashboardLayout === "function") {
           try {
             const dlo = getDashboardLayout(dashSheet);
             dashStart = dlo.dataStartRow;
             dashHeaderRow = dlo.headerRow;
             dashEidCol = dlo.cols.entryId;
-            dashWidth = Math.max(dlo.lastCol || 0, dashSheet.getLastColumn());
+            dashWidth = Math.max(dlo.lastCol || 0, dashWidth);
           } catch (eDlo) {}
         } else {
-          const dLastCol = Math.max(1, dashSheet.getLastColumn());
+          const dLastCol = Math.max(1, dashWidth);
           const dScan = Math.min(8, Math.max(1, dashSheet.getLastRow()));
           const dGrid = dashSheet.getRange(1, 1, dScan, dLastCol).getValues();
           for (let r = 0; r < dGrid.length; r++) {
@@ -889,42 +1000,197 @@ function exitArchArchiveBatch(payload) {
               break;
             }
           }
-          dashEidCol = exitArchDetectEntryIdCol_(dashSheet, dashHeaderRow, 15);
+          dashEidCol = exitArchDetectEntryIdCol_(dashSheet, dashHeaderRow, 15, dGrid);
         }
-        if (dashSheet.getLastRow() >= dashStart && dashEidCol <= dashSheet.getMaxColumns()) {
-          const dCount = dashSheet.getLastRow() - dashStart + 1;
+        dashMeta = exitArchReadSheetMeta_(dashSheet);
+        if (dashMeta.lastRow >= dashStart && dashEidCol <= dashMeta.maxCols) {
+          const dCount = dashMeta.lastRow - dashStart + 1;
           const dEids = dashSheet.getRange(dashStart, dashEidCol, dCount, 1).getValues();
-          const matchedDashRows = [];
-          const dashVerifyByRow = {};
           for (let i = 0; i < dEids.length; i++) {
             const eid = String(dEids[i][0] || "").trim();
-            if (eid && movedEntryIds[eid]) {
-              const dRowNo = dashStart + i;
-              matchedDashRows.push(dRowNo);
-              dashVerifyByRow[dRowNo] = eid;
-            }
+            if (!eid || !matchedEntryIds[eid]) continue;
+            const dRowNo = dashStart + i;
+            matchedDashRows.push(dRowNo);
+            dashRowEidMap[dRowNo] = eid;
           }
           if (matchedDashRows.length) {
-            const dashArchive = exitArchRunStep_("Dashboard_Archiv · Blatt prüfen/erstellen", null, function () {
-              return exitArchEnsureArchiveSheet_(ss, dashSheet, EXIT_ARCH_DASH_ARCHIVE, dashHeaderRow);
-            });
-            const dashRes = exitArchMoveRowsWithValues_(
-              dashSheet,
-              dashArchive,
-              matchedDashRows,
-              Math.min(dashWidth, dashSheet.getMaxColumns()),
-              dashEidCol,
-              dashVerifyByRow,
-              null,
-              null,
-              null
-            );
+            dashWidth = Math.min(dashWidth, dashMeta.maxCols);
+            dashRowValsByRow = exitArchReadMatchedRowValues_(dashSheet, matchedDashRows, dashWidth);
+          }
+        }
+      }
+    }
+    const tReadDash = Date.now();
+
+    const exitArchMeta = exitArchRunStep_("Input Exit_Archiv · Blatt prüfen/erstellen", null, function () {
+      return exitArchPrepareArchiveMeta_(ss, exitSheet, EXIT_ARCH_INPUT_ARCHIVE, lo.headerRow, readCols);
+    });
+    const nbArchMeta = matchedNbRows.length
+      ? exitArchRunStep_("Nachbestellung_Archiv · Blatt prüfen/erstellen", null, function () {
+          return exitArchPrepareArchiveMeta_(ss, nbSheet, EXIT_ARCH_NB_ARCHIVE, nbLo.headerRow, nbWidth);
+        })
+      : null;
+    const dashArchMeta = matchedDashRows.length
+      ? exitArchRunStep_("Dashboard_Archiv · Blatt prüfen/erstellen", null, function () {
+          return exitArchPrepareArchiveMeta_(ss, dashSheet, EXIT_ARCH_DASH_ARCHIVE, dashHeaderRow, dashWidth);
+        })
+      : null;
+
+    const exitPatch = {
+      statusCol: lo.statusCol,
+      statusDateCol: lo.statusDateCol,
+      rowStatusMap: exitRowStatusMap,
+      fallbackStatus: EXIT_ARCH_STATUS_VALUE,
+      nowDate: now
+    };
+    const nbPatch = nbLo
+      ? {
+          statusCol: nbLo.statusCol,
+          statusDateCol: nbLo.statusDateCol,
+          rowStatusMap: nbRowStatusMap,
+          fallbackStatus: EXIT_ARCH_STATUS_VALUE,
+          nowDate: now
+        }
+      : null;
+
+    const exitApp = exitArchAppendRowsToArchive_(exitArchMeta, matchedExitRows, readCols, exitRowValsByRow, exitPatch);
+    const nbApp = matchedNbRows.length && nbArchMeta
+      ? exitArchAppendRowsToArchive_(nbArchMeta, matchedNbRows, nbWidth, nbRowValsByRow, nbPatch)
+      : null;
+    const dashApp = matchedDashRows.length && dashArchMeta
+      ? exitArchAppendRowsToArchive_(dashArchMeta, matchedDashRows, dashWidth, dashRowValsByRow, null)
+      : null;
+    SpreadsheetApp.flush();
+    const tAppend = Date.now();
+
+    const deleteJobs = [{ srcMeta: exitMeta, rows: matchedExitRows }];
+    if (matchedNbRows.length && nbMeta) deleteJobs.push({ srcMeta: nbMeta, rows: matchedNbRows });
+    if (matchedDashRows.length && dashMeta) deleteJobs.push({ srcMeta: dashMeta, rows: matchedDashRows });
+
+    const apiInfo = { mode: "none", fallbackReason: "" };
+    const delRes = exitArchCommitDeletesBatch_(ssId, deleteJobs);
+    let exitRes = { moved: 0, movedRows: [], blockedRows: [] };
+    let nbMoved = 0;
+    let dashMoved = 0;
+    let nbBlocked = [];
+
+    if (delRes.ok) {
+      apiInfo.mode = delRes.mode || "api";
+      exitArchMeta.nextDestRow += exitApp.count;
+      exitRes = { moved: matchedExitRows.length, movedRows: matchedExitRows.slice(), blockedRows: [] };
+      if (nbApp && matchedNbRows.length) {
+        nbArchMeta.nextDestRow += nbApp.count;
+        nbMoved = matchedNbRows.length;
+      }
+      if (dashApp && matchedDashRows.length) {
+        dashArchMeta.nextDestRow += dashApp.count;
+        dashMoved = matchedDashRows.length;
+      }
+    } else {
+      exitArchRollbackArchiveRows_(exitArchMeta, exitApp.destRow, exitApp.count);
+      if (nbApp) exitArchRollbackArchiveRows_(nbArchMeta, nbApp.destRow, nbApp.count);
+      if (dashApp) exitArchRollbackArchiveRows_(dashArchMeta, dashApp.destRow, dashApp.count);
+
+      if (delRes.isProtected) {
+        apiInfo.mode = (delRes.mode || "api") + "+split";
+        exitRes = exitArchMoveSheetFast_(ssId, exitSheet, exitMeta, exitArchMeta, matchedExitRows, readCols, exitRowValsByRow, exitPatch, apiInfo);
+
+        const movedEntryIdsTmp = {};
+        for (let i = 0; i < exitRes.movedRows.length; i++) {
+          const info = exitRowInfo[exitRes.movedRows[i]] || {};
+          if (info.entryId) movedEntryIdsTmp[info.entryId] = true;
+        }
+
+        if (matchedNbRows.length && nbSheet && nbArchMeta) {
+          const movableNbRows = [];
+          for (let i = 0; i < matchedNbRows.length; i++) {
+            const rNo = matchedNbRows[i];
+            if (movedEntryIdsTmp[nbRowEidMap[rNo]]) movableNbRows.push(rNo);
+            else nbBlocked.push(rNo);
+          }
+          if (movableNbRows.length) {
+            const nbRes = exitArchMoveSheetFast_(ssId, nbSheet, nbMeta, nbArchMeta, movableNbRows, nbWidth, nbRowValsByRow, nbPatch, apiInfo);
+            nbMoved = nbRes.moved;
+            nbBlocked = nbBlocked.concat(nbRes.blockedRows || []);
+          }
+        }
+
+        if (matchedDashRows.length && dashSheet && dashArchMeta) {
+          const movableDashRows = [];
+          for (let i = 0; i < matchedDashRows.length; i++) {
+            const rNo = matchedDashRows[i];
+            if (movedEntryIdsTmp[dashRowEidMap[rNo]]) movableDashRows.push(rNo);
+          }
+          if (movableDashRows.length) {
+            const dashRes = exitArchMoveSheetFast_(ssId, dashSheet, dashMeta, dashArchMeta, movableDashRows, dashWidth, dashRowValsByRow, null, apiInfo);
+            dashMoved = dashRes.moved;
+          }
+        }
+      } else {
+        apiInfo.mode = "fallback";
+        apiInfo.fallbackReason = delRes.error || "api_error";
+        exitRes = exitArchWriteAndDeletePreloaded_(exitSheet, exitMeta, exitArchMeta, matchedExitRows, readCols, exitRowValsByRow, exitPatch);
+
+        const movedEntryIdsTmp = {};
+        for (let i = 0; i < exitRes.movedRows.length; i++) {
+          const info = exitRowInfo[exitRes.movedRows[i]] || {};
+          if (info.entryId) movedEntryIdsTmp[info.entryId] = true;
+        }
+
+        if (matchedNbRows.length && nbSheet && nbArchMeta) {
+          const movableNbRows = [];
+          for (let i = 0; i < matchedNbRows.length; i++) {
+            const rNo = matchedNbRows[i];
+            if (movedEntryIdsTmp[nbRowEidMap[rNo]]) movableNbRows.push(rNo);
+            else nbBlocked.push(rNo);
+          }
+          if (movableNbRows.length) {
+            const nbRes = exitArchWriteAndDeletePreloaded_(nbSheet, nbMeta, nbArchMeta, movableNbRows, nbWidth, nbRowValsByRow, nbPatch);
+            nbMoved = nbRes.moved;
+            nbBlocked = nbBlocked.concat(nbRes.blockedRows || []);
+          }
+        }
+
+        if (matchedDashRows.length && dashSheet && dashArchMeta) {
+          const movableDashRows = [];
+          for (let i = 0; i < matchedDashRows.length; i++) {
+            const rNo = matchedDashRows[i];
+            if (movedEntryIdsTmp[dashRowEidMap[rNo]]) movableDashRows.push(rNo);
+          }
+          if (movableDashRows.length) {
+            const dashRes = exitArchWriteAndDeletePreloaded_(dashSheet, dashMeta, dashArchMeta, movableDashRows, dashWidth, dashRowValsByRow, null);
             dashMoved = dashRes.moved;
           }
         }
       }
     }
-    const tDash = Date.now();
+    const tDelete = Date.now();
+
+    if (exitRes.blockedRows.length) {
+      const sortedBlockedExit = exitRes.blockedRows.slice().sort(function (a, b) { return a - b; });
+      exitArchRunStep_("Input Exit · Status setzen (geschützte Zeilen)", exitSheet, function () {
+        exitArchApplyStatusToBlocks_(exitSheet, sortedBlockedExit, lo.statusCol, lo.statusDateCol, exitRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
+      });
+    }
+    if (nbBlocked.length && nbSheet && nbLo) {
+      nbBlocked.sort(function (a, b) { return a - b; });
+      exitArchRunStep_("Nachbestellung · Status setzen", nbSheet, function () {
+        exitArchApplyStatusToBlocks_(nbSheet, nbBlocked, nbLo.statusCol, nbLo.statusDateCol, nbRowStatusMap, EXIT_ARCH_STATUS_VALUE, now);
+      });
+    }
+    const tStatus = Date.now();
+
+    const exitMoved = exitRes.moved;
+    const movedStockSet = {};
+    const statusOnlyStockSet = {};
+    for (let i = 0; i < exitRes.movedRows.length; i++) {
+      const info = exitRowInfo[exitRes.movedRows[i]] || {};
+      if (info.stockId) movedStockSet[info.stockId] = true;
+    }
+    for (let i = 0; i < exitRes.blockedRows.length; i++) {
+      const info = exitRowInfo[exitRes.blockedRows[i]] || {};
+      if (info.stockId) statusOnlyStockSet[info.stockId] = true;
+    }
 
     let ownerEmail = "";
     if (exitRes.blockedRows.length) {
@@ -935,10 +1201,17 @@ function exitArchArchiveBatch(payload) {
       lockMs: tLock - tStart,
       openMs: tOpen - tLock,
       readExitMs: tReadExit - tOpen,
-      moveExitMs: tMoveExit - tReadExit,
-      nbMs: tNb - tMoveExit,
-      dashMs: tDash - tNb,
-      totalMs: tDash - tStart
+      readNbMs: tReadNb - tReadExit,
+      readDashMs: tReadDash - tReadNb,
+      appendMs: tAppend - tReadDash,
+      deleteMs: tDelete - tAppend,
+      statusMs: tStatus - tDelete,
+      writeExitMs: tAppend - tReadDash,
+      writeNbMs: tDelete - tAppend,
+      writeDashMs: tStatus - tDelete,
+      totalMs: tStatus - tStart,
+      apiMode: apiInfo.mode || "",
+      apiFallback: apiInfo.fallbackReason || ""
     };
 
     try {
@@ -948,6 +1221,7 @@ function exitArchArchiveBatch(payload) {
             " statusOnlyBlocked=" + exitRes.blockedRows.length +
             " NB=" + nbMoved +
             " Dash=" + dashMoved +
+            " api=" + timings.apiMode +
             " totalMs=" + timings.totalMs
         );
       }
