@@ -423,6 +423,12 @@
     </div>
     <div class="row">
       <label class="chk-row">
+        <input type="checkbox" id="optSkipScanned" checked>
+        <span><b>Bereits geprüfte überspringen</b> (nur offene / Fehler / Unbekannt in Carol prüfen)</span>
+      </label>
+    </div>
+    <div class="row">
+      <label class="chk-row">
         <input type="checkbox" id="optAutoArchive">
         <span><b>Auto-Archiv</b>: Alle 25 Completed-Treffer sofort auf Fertiggestellt setzen &amp; wegschieben</span>
       </label>
@@ -465,6 +471,7 @@
     <div class="row">
       <button type="button" class="btn btn-sm" id="btnSelCompleted">Alle Completed wählen</button>
       <button type="button" class="btn btn-sm" id="btnSelNone">Auswahl leeren</button>
+      <button type="button" class="btn btn-sm" id="btnResetCache" title="Zwischengespeicherte Carol-Ergebnisse löschen">Scan-Reset</button>
     </div>
     <button type="button" class="btn btn-sm" id="btnOpenCarol">Carol Exit Check ↗</button>
   </div>
@@ -505,6 +512,50 @@
     autoArchiveTimer: null,
     mode: ''
   };
+
+  var RESULTS_CACHE_KEY = 'nb_exit_arch_results_cache_v1';
+  var RESULTS_CACHE_TTL_MS = 12 * 3600000;
+
+  function loadResultsCache() {
+    try {
+      var raw = localStorage.getItem(RESULTS_CACHE_KEY);
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return {};
+      var now = Date.now();
+      var out = {};
+      Object.keys(parsed).forEach(function (sid) {
+        var r = parsed[sid];
+        if (r && r.savedAt && (now - r.savedAt) < RESULTS_CACHE_TTL_MS) out[sid] = r;
+      });
+      return out;
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveResultsCache() {
+    try {
+      localStorage.setItem(RESULTS_CACHE_KEY, JSON.stringify(state.results));
+    } catch (e) {}
+  }
+
+  function isAlreadyCheckedGood(sid) {
+    var r = state.results[sid];
+    if (!r) return false;
+    if (r.verdict === 'error') return false;
+    if (String(r.statusText || '').toLowerCase() === 'unbekannt') return false;
+    return true;
+  }
+
+  function getStocksToScan() {
+    var filtered = getFilteredStocks();
+    var skipDone = !!(el('optSkipScanned') && el('optSkipScanned').checked);
+    if (!skipDone) return filtered;
+    return filtered.filter(function (s) {
+      return !isAlreadyCheckedGood(s.stockId);
+    });
+  }
 
   function el(id) { return document.getElementById(id); }
 
@@ -775,7 +826,14 @@
       fertRow.style.display = 'none';
     }
 
-    el('btnScan').disabled = state.scanning || state.archiving || filtered.length === 0;
+    var toScan = getStocksToScan();
+    var btnScan = el('btnScan');
+    btnScan.disabled = state.scanning || state.archiving || toScan.length === 0;
+    if (toScan.length < filtered.length) {
+      btnScan.textContent = '🔍 Offene in Carol prüfen (' + toScan.length + ')';
+    } else {
+      btnScan.textContent = '🔍 In Carol Exit Check prüfen (' + filtered.length + ')';
+    }
     el('btnStop').style.display = state.scanning ? 'inline-flex' : 'none';
     el('btnReload').disabled = state.scanning || state.archiving;
 
@@ -901,9 +959,9 @@
   }
 
   function startScan() {
-    var list = getFilteredStocks();
+    var list = getStocksToScan();
     if (!list.length) {
-      setBanner('Keine Stock-IDs zum Prüfen im aktuellen Filter.', 'warn');
+      setBanner('Alle gefilterten Stock-IDs wurden bereits in Carol geprüft (Haken "Bereits geprüfte überspringen" entfernen für Neuprüfung).', 'ok');
       return;
     }
     var jobs = list.map(function (s) {
@@ -920,11 +978,11 @@
     state.scanDone = 0;
     state.scanStartedAt = Date.now();
     state.currentSid = jobs[0].stockId;
-    state.lastPhaseText = 'Starte Carol Exit Check Prüfung…';
+    state.lastPhaseText = 'Starte Carol Exit Check Prüfung (' + jobs.length + ' Stock-IDs)…';
     state.handledEvents = {};
     state.autoArchiveQueue = [];
     var runId = 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-    setBanner('Prüfe ' + jobs.length + ' Stock-IDs in Carol Exit Check…', '');
+    setBanner('Prüfe ' + jobs.length + ' noch offene Stock-IDs in Carol Exit Check…', '');
     addLog('Starte Exit-Check-Prüfung für ' + jobs.length + ' Stock-IDs.');
     updateStatsAndButtons();
 
@@ -1122,16 +1180,18 @@
       if (!sid) return;
       state.currentSid = sid;
 
-      var isNewResult = !state.results[sid];
+      var wasGoodBefore = isAlreadyCheckedGood(sid);
       state.results[sid] = {
         verdict: d.verdict || 'error',
         completedCount: d.completedCount || 0,
         totalCount: d.totalCount || 0,
         statusText: d.statusText || '',
         orderDate: d.orderDate || '',
-        message: d.message || ''
+        message: d.message || '',
+        savedAt: Date.now()
       };
-      if (isNewResult && state.scanning) state.scanDone++;
+      saveResultsCache();
+      if (!wasGoodBefore && state.scanning) state.scanDone++;
 
       if (d.verdict === 'completed' && !state.archived[sid]) {
         state.selected[sid] = true;
@@ -1236,6 +1296,17 @@
     renderList();
   });
 
+  el('btnResetCache').addEventListener('click', function () {
+    state.results = {};
+    state.selected = {};
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) {}
+    addLog('Carol-Scan-Cache geleert.');
+    setBanner('Carol-Ergebnisse zurückgesetzt — bereit für kompletten Neu-Scan.', '');
+    renderList();
+  });
+
+  el('optSkipScanned').addEventListener('change', updateStatsAndButtons);
+
   el('btnOpenCarol').addEventListener('click', function () {
     window.open('https://carol.autohero.com/en-GB/exit-check/entries?exit_arch_worker=1', 'carolExitArchiveWorker');
   });
@@ -1267,6 +1338,7 @@
     if (state.scanning || state.archiving) updateProgressPanel();
   }, 1000);
 
+  state.results = loadResultsCache();
   postToBridge('ping', {});
   loadInputExit();
 })();

@@ -772,12 +772,18 @@
     async function waitForDomResult(sid, timeoutMs, prevTextSnapshot) {
         const start = Date.now();
         let sawChange = !prevTextSnapshot;
+        let unknownSince = 0;
         while ((Date.now() - start) < timeoutMs) {
             const curText = String((document.body && document.body.innerText) || '');
             if (!sawChange && prevTextSnapshot && curText !== prevTextSnapshot) sawChange = true;
             if (sawChange) {
                 const parsed = parseDomForStock(sid);
-                if (parsed.ready) return parsed.summary;
+                if (parsed.ready) {
+                    const isUnk = parsed.summary && parsed.summary.statusText === 'Unbekannt';
+                    if (!isUnk) return parsed.summary;
+                    if (!unknownSince) unknownSince = Date.now();
+                    if ((Date.now() - unknownSince) >= 1200) return parsed.summary;
+                }
             }
             await sleep(250);
         }
@@ -855,6 +861,9 @@
                     publishState(true, batchSids[0], 'API-Schnellprüfung (' + curQueue.length + ' übrig)…', false);
 
                     const results = await Promise.all(batchSids.map(async (sid) => {
+                        if (!isValidStockId(sid)) {
+                            return { ok: true, sid: sid, sum: { verdict: 'not_found', statusText: 'Ungültige ID', message: 'Ungültige Stock-ID übersprungen' } };
+                        }
                         try {
                             const sum = await queryViaApiTemplate(apiTpl, sid, false);
                             return { ok: true, sid: sid, sum: sum };
@@ -890,22 +899,32 @@
 
                 const job = curQueue[0];
                 const sid = normSid(job.stockId);
+                if (!isValidStockId(sid)) {
+                    pushResult(sid, { verdict: 'not_found', statusText: 'Ungültige ID', message: 'Ungültige Stock-ID übersprungen' });
+                    const remBad = readJson(KEY_QUEUE, []).filter((j) => normSid(j.stockId) !== sid);
+                    writeJson(KEY_QUEUE, remBad);
+                    continue;
+                }
                 publishState(true, sid, 'Prüfe ' + sid + ' (' + curQueue.length + ' übrig)…', false);
 
-                const probeStart = Date.now() - 4000;
-                const domSum = await checkViaSpaOrNav(sid, startedAt);
-                if (!domSum) {
-                    if (isAbortActive(startedAt)) return;
-                    pushResult(sid, { verdict: 'error', message: 'Timeout / Seite nicht lesbar' });
-                } else {
-                    if (!apiTpl) {
-                        const discovered = findMatchingApiTemplate(sid, probeStart, domSum);
-                        if (discovered) {
-                            apiTpl = discovered;
-                            currentMode = 'api';
+                try {
+                    const probeStart = Date.now() - 4000;
+                    const domSum = await checkViaSpaOrNav(sid, startedAt);
+                    if (!domSum) {
+                        if (isAbortActive(startedAt)) return;
+                        pushResult(sid, { verdict: 'error', message: 'Timeout / Seite nicht lesbar' });
+                    } else {
+                        if (!apiTpl) {
+                            const discovered = findMatchingApiTemplate(sid, probeStart, domSum);
+                            if (discovered) {
+                                apiTpl = discovered;
+                                currentMode = 'api';
+                            }
                         }
+                        pushResult(sid, domSum);
                     }
-                    pushResult(sid, domSum);
+                } catch (eJob) {
+                    pushResult(sid, { verdict: 'error', message: String(eJob && eJob.message ? eJob.message : eJob) });
                 }
 
                 const remaining = readJson(KEY_QUEUE, []).filter((j) => normSid(j.stockId) !== sid);
