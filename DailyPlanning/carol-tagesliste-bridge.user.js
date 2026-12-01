@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol Tagesliste Herausgegeben Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.4
+// @version      1.5
 // @description  Carol Herausgegeben Automatisierung // Tagesliste
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
@@ -18,19 +18,20 @@
 (function () {
     'use strict';
 
-    const KEY_QUEUE = 'dpl_tl_carol_queue_v4';
-    const KEY_STATE = 'dpl_tl_carol_state_v4';
-    const KEY_EVENTS = 'dpl_tl_carol_events_v4';
-    const KEY_ABORT = 'dpl_tl_carol_abort_v4';
-    const KEY_HEARTBEAT = 'dpl_tl_carol_hb_v4';
-    const KEY_NOT_ORDERED = 'dpl_tl_carol_not_ordered_v4';
-    const KEY_BATCH_ID = 'dpl_tl_carol_batch_v4';
+    const KEY_QUEUE = 'dpl_tl_carol_queue_v5';
+    const KEY_STATE = 'dpl_tl_carol_state_v5';
+    const KEY_EVENTS = 'dpl_tl_carol_events_v5';
+    const KEY_ABORT = 'dpl_tl_carol_abort_v5';
+    const KEY_HEARTBEAT = 'dpl_tl_carol_hb_v5';
+    const KEY_NOT_ORDERED = 'dpl_tl_carol_not_ordered_v5';
+    const KEY_BATCH_ID = 'dpl_tl_carol_batch_v5';
 
     try {
         if (typeof GM_setValue === 'function') {
             GM_setValue('dpl_tl_carol_queue_v1', '[]');
             GM_setValue('dpl_tl_carol_queue_v2', '[]');
             GM_setValue('dpl_tl_carol_queue_v3', '[]');
+            GM_setValue('dpl_tl_carol_queue_v4', '[]');
         }
     } catch (e0) {}
 
@@ -602,7 +603,7 @@
                     <div class="dpl-tl-step" id="dpl-tl-step-txt">${currentStepText || 'Bereit für Stock-IDs vom HUD'}</div>
                 </div>
                 <div class="dpl-tl-foot">
-                    <span>Carol Bridge v1.4 · [ESC] Stop</span>
+                    <span>Carol Bridge v1.5 · [ESC] Stop</span>
                     <span>By Arasaka</span>
                 </div>
             `;
@@ -849,10 +850,26 @@
 
     function getEffectiveVal(item) {
         const vals = item.values || [];
-        const pa = vals.find(v => v.sourceType === 'POST_AUTHORIZATION' && v.proposedValue);
-        if (pa) return { payload: pa.proposedValue, state: pa.state };
-        const auth = vals.find(v => v.sourceType === 'AUTHORIZATION' && v.proposedValue);
-        if (auth) return { payload: auth.proposedValue, state: auth.state };
+        for (let i = vals.length - 1; i >= 0; i--) {
+            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].proposedValue) {
+                return { payload: vals[i].proposedValue, state: vals[i].state };
+            }
+        }
+        for (let i = vals.length - 1; i >= 0; i--) {
+            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].originalValue) {
+                return { payload: vals[i].originalValue, state: vals[i].state };
+            }
+        }
+        for (let i = vals.length - 1; i >= 0; i--) {
+            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].proposedValue) {
+                return { payload: vals[i].proposedValue, state: vals[i].state };
+            }
+        }
+        for (let i = vals.length - 1; i >= 0; i--) {
+            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].originalValue) {
+                return { payload: vals[i].originalValue, state: vals[i].state };
+            }
+        }
         const ecVal = vals.find(v => v.sourceType === 'ENTRY_CHECK');
         if (ecVal) {
             if (item.verified && ecVal.proposedValue) return { payload: ecVal.proposedValue, state: ecVal.state };
@@ -1044,17 +1061,45 @@
     function isNotOrderedSpareStatus(status) {
         const s = String(status || '').trim().toUpperCase();
         if (!s) return true;
-        if (s === 'SPARE_PARTS_NOT_ORDERED' || s === 'NOT_ORDERED' || s === 'NOT ORDERED' || s.indexOf('NOT_ORDERED') !== -1) return true;
+        if (s.indexOf('NOT_ORDERED') !== -1 || s.indexOf('NOT ORDERED') !== -1 || s.indexOf('UNORDERED') !== -1 || s === 'NO_SPARE_PARTS_ORDERED' || s === 'NO_SPARE_PART_ORDERED') return true;
         if (s === 'SPARE_PARTS_ORDERED' || s === 'ORDERED'
             || s === 'SPARE_PARTS_DELIVERED' || s === 'DELIVERED'
             || s === 'SPARE_PARTS_HANDED_OUT' || s === 'HANDED_OUT'
-            || s === 'SPARE_PARTS_IN_STOCK' || s === 'IN_STOCK') {
-            return false;
-        }
-        if (s.indexOf('NOT_NEEDED') !== -1 || s.indexOf('CANCEL') !== -1 || s.indexOf('DECLIN') !== -1 || s.indexOf('NO_SPARE') !== -1) {
+            || s === 'SPARE_PARTS_IN_STOCK' || s === 'IN_STOCK'
+            || s === 'SPARE_PARTS_NOT_NEEDED' || s === 'NOT_NEEDED' || s === 'NO_SPARE_PARTS_NEEDED') {
             return false;
         }
         return true;
+    }
+
+    function isOverviewNotOrderedStatus(status) {
+        const s = String(status || '').trim().toUpperCase();
+        if (!s) return false;
+        return s.indexOf('NOT_ORDERED') !== -1
+            || s.indexOf('PARTIALLY_ORDERED') !== -1
+            || s.indexOf('UNORDERED') !== -1
+            || s === 'NO_SPARE_PARTS_ORDERED'
+            || s === 'NO_SPARE_PART_ORDERED';
+    }
+
+    function collectDomNotOrderedParts(refId) {
+        const found = [];
+        try {
+            if (!refId || location.pathname.toLowerCase().indexOf(String(refId).toLowerCase()) === -1) return found;
+            const selects = document.querySelectorAll('select');
+            for (let i = 0; i < selects.length; i++) {
+                const sel = selects[i];
+                const opt = sel.options && sel.options[sel.selectedIndex];
+                const txt = String((opt && opt.text) || sel.value || '').trim();
+                const lc = txt.toLowerCase();
+                if (lc === 'not ordered' || lc.indexOf('not ordered') !== -1 || lc === 'nicht bestellt') {
+                    const row = sel.closest('tr') || sel.closest('[role="row"]') || sel.parentElement;
+                    const label = row ? String(row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90) : 'Spare Part (Not ordered)';
+                    found.push(label || 'Spare Part (Not ordered)');
+                }
+            }
+        } catch (e) {}
+        return found;
     }
 
     function describeSpareEntity(effMap) {
@@ -1068,22 +1113,58 @@
         return comment ? (name + ' (' + comment + ')') : name;
     }
 
-    async function spareSectionsVerdict(refurbishmentId) {
-        const data = await gqlOne(
-            'refurbishmentDetails',
-            `query refurbishmentDetails($id: UUID!) {
-              refurbishmentDetails(id: $id) {
-                id
-                state
-                spareParts {
-                  damageSpareParts { status serviceName comment }
-                  serviceWorkSpareParts { status serviceName comment }
-                  vehicleServiceSpareParts { status serviceName comment }
+    function mergeUniqueParts(lists) {
+        const out = [];
+        const seen = {};
+        for (let i = 0; i < lists.length; i++) {
+            const arr = lists[i] || [];
+            for (let j = 0; j < arr.length; j++) {
+                const v = String(arr[j] || '').trim();
+                if (!v) continue;
+                const k = v.toLowerCase();
+                if (!seen[k]) {
+                    seen[k] = true;
+                    out.push(v);
                 }
-              }
-            }`,
-            { id: refurbishmentId }
-        );
+            }
+        }
+        return out;
+    }
+
+    async function spareSectionsVerdict(refurbishmentId) {
+        let data = null;
+        try {
+            data = await gqlOne(
+                'refurbishmentDetails',
+                `query refurbishmentDetails($id: UUID!) {
+                  refurbishmentDetails(id: $id) {
+                    id
+                    state
+                    spareParts {
+                      damageSpareParts { status serviceName comment }
+                      serviceWorkSpareParts { status serviceName comment }
+                      vehicleServiceSpareParts { status serviceName comment }
+                    }
+                  }
+                }`,
+                { id: refurbishmentId }
+            );
+        } catch (e) {
+            data = await gqlOne(
+                'refurbishmentDetails',
+                `query refurbishmentDetails($id: UUID!) {
+                  refurbishmentDetails(id: $id) {
+                    id
+                    state
+                    spareParts {
+                      serviceWorkSpareParts { status serviceName }
+                      vehicleServiceSpareParts { status serviceName }
+                    }
+                  }
+                }`,
+                { id: refurbishmentId }
+            );
+        }
         const details = data && data.refurbishmentDetails;
         const spare = details && details.spareParts;
         const checkGroups = [
@@ -1142,55 +1223,101 @@
         if (!refItem && !urlId) return { status: 'error', message: 'Auftrag in Carol nicht gefunden' };
         const refId = (refItem && refItem.id) || urlId;
         let refState = String((refItem && refItem.state) || '');
-        if (refState.indexOf('COMPLETED') !== -1 || !refItem) {
-            if (onStep) onStep('Prüfe Spare Parts auf der Übersicht…');
-            const verdict = await spareSectionsVerdict(refId);
-            if (!refState) refState = verdict.state;
-            if (verdict.notOrderedParts.length) {
-                return {
-                    status: 'not_ordered',
-                    message: 'Teile nicht bestellt (' + verdict.notOrderedParts.length + '): ' + verdict.notOrderedParts.join(', '),
-                    notOrderedParts: verdict.notOrderedParts
-                };
+
+        if (abortFlag) throw new Error('Abort');
+        if (onStep) onStep('Prüfe Spare Parts…');
+
+        const domNotOrdered = collectDomNotOrderedParts(refId);
+        let verdict = null;
+        try {
+            verdict = await spareSectionsVerdict(refId);
+            if (!refState && verdict && verdict.state) refState = verdict.state;
+        } catch (eVerdict) {
+            verdict = null;
+        }
+
+        if (verdict && verdict.notOrderedParts.length) {
+            const mergedEarly = mergeUniqueParts([verdict.notOrderedParts, domNotOrdered]);
+            return {
+                status: 'not_ordered',
+                message: 'Teile nicht bestellt (' + mergedEarly.length + '): ' + mergedEarly.join(', '),
+                notOrderedParts: mergedEarly
+            };
+        }
+        if (domNotOrdered.length) {
+            return {
+                status: 'not_ordered',
+                message: 'Teile nicht bestellt (' + domNotOrdered.length + '): ' + domNotOrdered.join(', '),
+                notOrderedParts: domNotOrdered
+            };
+        }
+        if (refItem && isOverviewNotOrderedStatus(refItem.refurbishmentSparePartStatus)) {
+            const overviewParts = ['Spare-Part-Status in Carol: ' + String(refItem.refurbishmentSparePartStatus)];
+            return {
+                status: 'not_ordered',
+                message: 'Teile nicht bestellt (1): ' + overviewParts[0],
+                notOrderedParts: overviewParts
+            };
+        }
+
+        if (refState.indexOf('COMPLETED') !== -1) {
+            if (verdict && verdict.handedOut) {
+                return { status: 'ok', message: 'Completed, Maintenance parts und Vehicle services parts sind Herausgegeben' };
             }
-            if (refState.indexOf('COMPLETED') !== -1) {
-                if (verdict.handedOut) {
-                    return { status: 'ok', message: 'Completed, Maintenance parts und Vehicle services parts sind Herausgegeben' };
-                }
-                return { status: 'keep', message: 'Completed ohne Edit — Spare Parts nicht vollständig Herausgegeben, Farbe bleibt' };
-            }
+            return { status: 'keep', message: 'Completed ohne Edit — Spare Parts nicht vollständig Herausgegeben, Farbe bleibt' };
         }
         if (abortFlag) throw new Error('Abort');
-        if (onStep) onStep('Prüfe Spare Parts (Not ordered)…');
         const pa = await gqlOne('entryCheckPostAuthorization', ENTRY_CHECK_QUERY, { refurbishmentId: refId });
         const ec = pa && pa.entryCheckPostAuthorization;
         if (!ec || !ec.id) {
-            if (onStep) onStep('Prüfe Spare Parts auf der Übersicht…');
-            const verdict = await spareSectionsVerdict(refId);
-            if (verdict.notOrderedParts.length) {
-                return {
-                    status: 'not_ordered',
-                    message: 'Teile nicht bestellt (' + verdict.notOrderedParts.length + '): ' + verdict.notOrderedParts.join(', '),
-                    notOrderedParts: verdict.notOrderedParts
-                };
-            }
-            if (verdict.handedOut) {
+            if (verdict && verdict.handedOut) {
                 return { status: 'ok', message: 'Kein Edit-Button, Maintenance parts und Vehicle services parts sind Herausgegeben' };
             }
             return { status: 'keep', message: 'Kein Edit-Button — Farbe in Spalte F bleibt unverändert' };
         }
 
+        const allByEntity = new Map();
         const byEntity = new Map();
         const items = ec.items || [];
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
             if (!item || !item.entityId) continue;
+            if (!allByEntity.has(item.entityId)) allByEntity.set(item.entityId, []);
+            allByEntity.get(item.entityId).push(item);
             if (item.entityType !== 'SERVICE' && item.entityType !== 'DAMAGE') continue;
             if (!byEntity.has(item.entityId)) byEntity.set(item.entityId, []);
             byEntity.get(item.entityId).push(item);
         }
 
         const notOrderedParts = [];
+        allByEntity.forEach((entityItems) => {
+            const effMap = new Map();
+            for (let i = 0; i < entityItems.length; i++) {
+                const eff = getEffectiveVal(entityItems[i]);
+                if (eff && eff.payload && eff.payload.payloadType) {
+                    effMap.set(eff.payload.payloadType, { item: entityItems[i], payload: eff.payload, state: eff.state });
+                }
+            }
+            const ecCommon = effMap.get('EC_COMMON_PAYLOAD');
+            if (!ecCommon || !ecCommon.payload.sparePart) return;
+            let declined = false;
+            effMap.forEach((info) => {
+                if (info.state === 'DECLINED' && info.payload.payloadType !== 'DAMAGE_CANCELLATION') declined = true;
+            });
+            if (declined) return;
+            if (isNotOrderedSpareStatus(ecCommon.payload.sparePart.status)) {
+                notOrderedParts.push(describeSpareEntity(effMap));
+            }
+        });
+
+        if (notOrderedParts.length > 0) {
+            return {
+                status: 'not_ordered',
+                message: 'Teile nicht bestellt (' + notOrderedParts.length + '): ' + notOrderedParts.join(', '),
+                notOrderedParts: notOrderedParts
+            };
+        }
+
         const updateBatches = [];
         const createBatches = [];
         byEntity.forEach((entityItems) => {
@@ -1208,10 +1335,6 @@
                 if (info.state === 'DECLINED' && info.payload.payloadType !== 'DAMAGE_CANCELLATION') declined = true;
             });
             if (declined) return;
-            if (isNotOrderedSpareStatus(ecCommon.payload.sparePart.status)) {
-                notOrderedParts.push(describeSpareEntity(effMap));
-                return;
-            }
             if (ecCommon.payload.sparePart.status === 'SPARE_PARTS_HANDED_OUT') return;
 
             let hasPostAuth = false;
@@ -1251,14 +1374,6 @@
                 if (inputs.length) createBatches.push(inputs);
             }
         });
-
-        if (notOrderedParts.length > 0) {
-            return {
-                status: 'not_ordered',
-                message: 'Teile nicht bestellt (' + notOrderedParts.length + '): ' + notOrderedParts.join(', '),
-                notOrderedParts: notOrderedParts
-            };
-        }
 
         const forceSubmit = !!(opts && opts.forceSubmit);
         if (!updateBatches.length && !createBatches.length && !forceSubmit) {
