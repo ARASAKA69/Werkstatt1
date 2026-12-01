@@ -8523,6 +8523,166 @@
     font-weight: 800;
     cursor: pointer;
   }
+  .carol-not-ordered-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 10055;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(8, 6, 10, 0.84);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  .carol-not-ordered-modal[hidden] {
+    display: none !important;
+  }
+  .carol-not-ordered-card {
+    width: min(520px, calc(100vw - 28px));
+    border-radius: 20px;
+    border: 2px solid rgba(248, 81, 73, 0.85);
+    background: linear-gradient(180deg, rgba(36, 12, 14, 0.98) 0%, rgba(15, 17, 23, 0.99) 100%);
+    padding: 24px 22px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 36px rgba(248, 81, 73, 0.35);
+    text-align: left;
+  }
+  .carol-not-ordered-kicker {
+    color: #ff7b72;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.3px;
+    text-transform: uppercase;
+  }
+  .carol-not-ordered-title {
+    color: #fff5f5;
+    font-size: 22px;
+    font-weight: 900;
+    line-height: 1.2;
+  }
+  .carol-not-ordered-stock {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(248, 81, 73, 0.2);
+    border: 1px solid rgba(248, 81, 73, 0.55);
+    color: #fecaca;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+  }
+  .carol-not-ordered-rule {
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(249, 115, 22, 0.16);
+    border: 1px solid rgba(249, 115, 22, 0.55);
+    color: #ffedd5;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .carol-not-ordered-list-wrap {
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.34);
+    border: 1px solid rgba(248, 81, 73, 0.32);
+    padding: 10px 12px;
+  }
+  .carol-not-ordered-list-head {
+    font-size: 12px;
+    font-weight: 800;
+    color: #fca5a5;
+    margin-bottom: 6px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  .carol-not-ordered-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 190px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+    color: #f3f4f6;
+  }
+  .carol-not-ordered-list li {
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: rgba(248, 81, 73, 0.12);
+    border-left: 3px solid #f85149;
+    line-height: 1.35;
+  }
+  .carol-not-ordered-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .carol-not-ordered-btn-lager {
+    border: none;
+    background: linear-gradient(135deg, #f59e0b, #ea580c);
+    color: #0b0f14;
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-size: 15px;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 0 10px 24px rgba(234, 88, 12, 0.32);
+  }
+  .carol-not-ordered-btn-lager:hover {
+    filter: brightness(1.06);
+  }
+  .carol-not-ordered-btn-close {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: #e5e7eb;
+    border-radius: 11px;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .workspace-panel--lager-alert {
+    animation: wmsLagerAlertPulse 1.4s ease 2;
+  }
+  @keyframes wmsLagerAlertPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.65), 0 0 28px rgba(248, 81, 73, 0.45); }
+  }
+  html[data-theme="light"] .carol-not-ordered-card {
+    background: linear-gradient(180deg, #fff5f5 0%, #ffffff 100%);
+    color: #1f2937;
+  }
+  html[data-theme="light"] .carol-not-ordered-title {
+    color: #991b1b;
+  }
+  html[data-theme="light"] .carol-not-ordered-stock {
+    color: #991b1b;
+    background: rgba(248, 81, 73, 0.12);
+  }
+  html[data-theme="light"] .carol-not-ordered-rule {
+    background: rgba(249, 115, 22, 0.12);
+    color: #7c2d12;
+  }
+  html[data-theme="light"] .carol-not-ordered-list-wrap {
+    background: #fef2f2;
+  }
+  html[data-theme="light"] .carol-not-ordered-list-head {
+    color: #b91c1c;
+  }
+  html[data-theme="light"] .carol-not-ordered-list {
+    color: #1f2937;
+  }
+  html[data-theme="light"] .carol-not-ordered-btn-close {
+    border-color: rgba(0, 0, 0, 0.18);
+    color: #374151;
+  }
   html[data-theme="light"] .wms-cast-dialog {
     background: linear-gradient(180deg, #f4fffc 0%, #ffffff 100%);
     border-color: rgba(13, 148, 136, 0.4);

@@ -33,10 +33,16 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.31",
+    date: "01.12.2026",
+    notes:
+      "• Auftrag beenden & Carol starten prüft jetzt ZUERST unter Spare Parts in Carol, ob noch ein Dropdown auf „Not ordered“ steht. Falls Teile noch nicht bestellt sind, wird gestoppt (kein Delivered, kein Druck, NICHT auf Tagesliste) und im WMS erscheint eine deutliche Warnung mit allen betroffenen Teilen, damit die Kiste direkt ins Lager eingelagert wird."
+  },
+  {
     version: "2.2.30",
     date: "27.11.2026",
     notes:
-      "• EXIT-Nachbestellung Status-Sync repariert: Wenn im WMS der Status einer EXIT-Nachbestellung geändert wird (z. B. komplett angeliefert), wird jetzt auch der Tab „Input Exit“ zuverlässig aktualisiert (Entry_ID-Spaltenerkennung + sicherer Stock-ID/Grund-Fallback + Fehlermeldung falls Schreibschutz greift)."
+      "• Nachbestellung WIP Fix"
   },
   {
     version: "2.2.29",
@@ -373,7 +379,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.30";
+const WMS_APP_VERSION = "2.2.31";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {

@@ -1566,6 +1566,8 @@ function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateIn
 
     var isKeep = mode === 'keep' || mode === 'skip';
 
+    var isNotOrdered = mode === 'not_ordered';
+
     var isOk = mode === 'ok' || mode === 'done';
 
     if (isKeep) {
@@ -1678,6 +1680,12 @@ function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateIn
 
         sh.getRange(rowNumTarget, 6).setBackground(DPL_CAROL_GREEN_COLOR);
 
+      } else if (isNotOrdered) {
+
+        var hasXNo = String(sh.getRange(rowNumTarget, 2).getValue() || '').trim().toLowerCase() === 'x';
+
+        sh.getRange(rowNumTarget, 6).setBackground(hasXNo ? DPL_NACHBESTELL_BLUE_COLOR : null);
+
       } else {
 
         var curBg = String(sh.getRange(rowNumTarget, 6).getBackground() || '');
@@ -1698,7 +1706,7 @@ function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateIn
       success: true,
       stockId: sid,
       dateStr: wantDate,
-      status: isOk ? 'done' : 'error',
+      status: isOk ? 'done' : (isNotOrdered ? 'not_ordered' : 'error'),
       updatedRows: rowList,
       message: String(detailMsg || '')
     };

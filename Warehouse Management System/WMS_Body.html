@@ -1282,6 +1282,26 @@
   </div>
 </div>
 
+<div id="carolNotOrderedModal" class="carol-not-ordered-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="carolNotOrderedTitle">
+  <div class="carol-not-ordered-card">
+    <div class="carol-not-ordered-kicker">⚠️ Carol Spare Parts Warnung</div>
+    <div class="carol-not-ordered-title" id="carolNotOrderedTitle">Teile in Carol NICHT bestellt!</div>
+    <div class="carol-not-ordered-stock" id="carolNotOrderedStock"></div>
+    <div class="carol-not-ordered-rule">
+      Diese Kiste wurde <strong>NICHT</strong> auf die Tagesliste gesetzt.<br>
+      Bitte die Kiste im <strong>LAGER einlagern</strong>!
+    </div>
+    <div class="carol-not-ordered-list-wrap">
+      <div class="carol-not-ordered-list-head" id="carolNotOrderedCount">Nicht bestellte Positionen in Carol:</div>
+      <ul class="carol-not-ordered-list" id="carolNotOrderedList"></ul>
+    </div>
+    <div class="carol-not-ordered-actions">
+      <button type="button" class="carol-not-ordered-btn-lager" onclick="focusLagerAfterNotOrdered()">📦 Ins Lager einlagern (Regal wählen)</button>
+      <button type="button" class="carol-not-ordered-btn-close" onclick="closeCarolNotOrderedModal()">Schließen</button>
+    </div>
+  </div>
+</div>
+
 <div id="wmsChangelogModal" class="wms-changelog-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="wmsChangelogTitle">
   <div class="wms-changelog-dialog">
     <div class="wms-changelog-header">
