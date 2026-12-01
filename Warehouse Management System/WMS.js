@@ -33,6 +33,14 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.32",
+    date: "01.12.2026",
+    notes:
+      "• Fix für „Speichern beschäftigt – bitte kurz erneut versuchen“: — verschiedene Aufträge blockieren sich nicht mehr gegenseitig.\n\n" +
+      "• Carol-Retry repariert (Hoffentlich): Klick auf „Jetzt erneut speichern“ bei „Carol Speichern fehlgeschlagen“ speichert nicht nur den Kommentar, sondern setzt den Auftrag jetzt auch direkt auf Tagesliste / Herausgegeben / Grün (und druckt DYMO), sobald der Carol-Check durch ist. Bei kurzem Google server fehler wird außerdem 1× automatisch im Hintergrund wiederholt. Sollte auch ausreichen denke ich.\n\n" +
+      "• Fix in „Kommentar + Regal speichern“"
+  },
+  {
     version: "2.2.31",
     date: "01.12.2026",
     notes:
@@ -379,7 +387,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.31";
+const WMS_APP_VERSION = "2.2.32";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -2230,28 +2238,32 @@ function forceNotifyWssEinbuchenChat(stockId, wssSelected, gummiSelected) {
   }
 
   function applyTrackingDateIfEmpty(stockId) {
-    stockId = normalizeStockId(stockId);
-    var trackingSs = SpreadsheetApp.openByUrl(TRACKING_SHEET_URL);
-    var sheet = trackingSs.getSheetByName("Stock ID extern Tracking");
-    if (!sheet) return { success: false, updated: false, message: "Reiter 'Stock ID extern Tracking' fehlt!" };
+    try {
+      stockId = normalizeStockId(stockId);
+      var trackingSs = SpreadsheetApp.openById(TAGESLISTE_SHEET_ID);
+      var sheet = trackingSs.getSheetByName("Stock ID extern Tracking");
+      if (!sheet) return { success: false, updated: false, message: "Reiter 'Stock ID extern Tracking' fehlt!" };
 
-    var lastRow = Math.max(2, sheet.getLastRow());
-    var data = sheet.getRange(1, 1, lastRow, 9).getValues();
+      var lastRow = Math.max(2, sheet.getLastRow());
+      var data = sheet.getRange(1, 1, lastRow, 9).getValues();
 
-    for (var i = 0; i < data.length; i++) {
-      if (cellMatchesStockId(data[i][0], stockId)) {
-        var currentDate = String(data[i][8] || "").trim();
-        if (currentDate !== "") {
-          return { success: true, updated: false, message: "Datum bereits gesetzt" };
+      for (var i = 0; i < data.length; i++) {
+        if (cellMatchesStockId(data[i][0], stockId)) {
+          var currentDate = String(data[i][8] || "").trim();
+          if (currentDate !== "") {
+            return { success: true, updated: false, message: "Datum bereits gesetzt" };
+          }
+          var dateStr = Utilities.formatDate(new Date(), "Europe/Berlin", "dd.MM.yyyy");
+          sheet.getRange(i + 1, 9).setValue(dateStr);
+          SpreadsheetApp.flush();
+          return { success: true, updated: true, message: "Datum gesetzt" };
         }
-        var dateStr = Utilities.formatDate(new Date(), "Europe/Berlin", "dd.MM.yyyy");
-        sheet.getRange(i + 1, 9).setValue(dateStr);
-        SpreadsheetApp.flush();
-        return { success: true, updated: true, message: "Datum gesetzt" };
       }
-    }
 
-    return { success: false, updated: false, message: "Stock-ID in Stock ID extern Tracking nicht gefunden!" };
+      return { success: false, updated: false, message: "Stock-ID in Stock ID extern Tracking nicht gefunden!" };
+    } catch (err) {
+      return { success: false, updated: false, message: "Tracking-Datum Fehler: " + (err && err.message ? err.message : String(err)) };
+    }
   }
   
   function stelPushLookupKey_(keys, seen, raw) {
@@ -3278,20 +3290,26 @@ function buildConcurrencyConflict_(currentKommentar, currentRegal) {
   };
 }
 
-function readRefurbPriorSnapshot_(sheet, row) {
+function readRefurbRowState_(sheet, row) {
+  var vals = sheet.getRange(row, 25, 1, 4).getValues()[0];
+  var bg = String(sheet.getRange(row, 25).getBackground() || "");
   return {
-    kommentar: String(sheet.getRange(row, 25).getValue() || ""),
-    farbe: String(sheet.getRange(row, 25).getBackground() || ""),
-    status: String(sheet.getRange(row, 26).getValue() || ""),
-    regal: String(sheet.getRange(row, 28).getValue() || "").trim()
+    kommentar: String(vals[0] == null ? "" : vals[0]),
+    farbe: bg,
+    status: String(vals[1] == null ? "" : vals[1]),
+    regal: String(vals[3] == null ? "" : vals[3]).trim()
   };
 }
 
+function readRefurbPriorSnapshot_(sheet, row) {
+  return readRefurbRowState_(sheet, row);
+}
+
 function joergPanikRestore(stockId, snapshot) {
-  return withRefurbDocumentLock_(function() {
-    stockId = normalizeStockId(stockId);
-    snapshot = snapshot || {};
-    if (!stockId) return { success: false, message: "Keine Stock-ID" };
+  stockId = normalizeStockId(stockId);
+  snapshot = snapshot || {};
+  if (!stockId) return { success: false, message: "Keine Stock-ID" };
+  var locked = withRefurbStockLock_(stockId, function() {
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
     if (!sheet) return { success: false, message: "Reiter 'Refurbisment List' fehlt!" };
     var lastRow = Math.max(2, sheet.getLastRow());
@@ -3305,28 +3323,35 @@ function joergPanikRestore(stockId, snapshot) {
       var farbe = String(snapshot.farbe || "").trim();
       var status = String(snapshot.status == null ? "" : snapshot.status);
       var regal = String(snapshot.regal == null ? "" : snapshot.regal).trim();
-      sheet.getRange(row, 25).setValue(kommentar);
+      sheet.getRange(row, 25, 1, 2).setValues([[kommentar, status]]);
       if (/^#[0-9a-fA-F]{6}$/.test(farbe)) sheet.getRange(row, 25).setBackground(farbe);
-      sheet.getRange(row, 26).setValue(status);
       sheet.getRange(row, 28).setValue(regal);
       SpreadsheetApp.flush();
-      var checkKommentar = String(sheet.getRange(row, 25).getValue() || "");
-      var checkStatus = String(sheet.getRange(row, 26).getValue() || "");
-      var checkRegal = String(sheet.getRange(row, 28).getValue() || "").trim();
+      var verify = sheet.getRange(row, 25, 1, 4).getValues()[0];
+      var checkKommentar = String(verify[0] == null ? "" : verify[0]);
+      var checkStatus = String(verify[1] == null ? "" : verify[1]);
+      var checkRegal = String(verify[3] == null ? "" : verify[3]).trim();
       if (checkKommentar !== kommentar || checkStatus !== status || checkRegal !== regal) {
         return { success: false, message: "Zurücksetzen nicht verifiziert" };
       }
-      var verlaufEntry = logPanikVerlauf_(stockId, beforeRegal);
       return {
         success: true,
-        message: stockId + " zurückgesetzt (Kommentar, Farbe, Status, Regal).",
+        beforeRegal: beforeRegal,
         savedKommentar: kommentar,
-        savedRegal: regal,
-        verlaufEntry: verlaufEntry
+        savedRegal: regal
       };
     }
     return { success: false, message: "Stock-ID nicht gefunden!" };
   });
+  if (!locked || !locked.success) return locked || { success: false, message: "Zurücksetzen fehlgeschlagen" };
+  var verlaufEntry = logPanikVerlauf_(stockId, locked.beforeRegal);
+  return {
+    success: true,
+    message: stockId + " zurückgesetzt (Kommentar, Farbe, Status, Regal).",
+    savedKommentar: locked.savedKommentar,
+    savedRegal: locked.savedRegal,
+    verlaufEntry: verlaufEntry
+  };
 }
 
 function formatAnlieferungPartLines_(text) {
@@ -3346,20 +3371,58 @@ function baselinesMatch_(sheetKommentar, sheetRegal, expectedKommentar, expected
   return expC === curC && expR === curR;
 }
 
-function withRefurbDocumentLock_(fn) {
-  var lock = LockService.getDocumentLock();
-  var got = false;
-  try {
-    got = lock.tryLock(15000);
-    if (!got) {
-      return { success: false, message: "Speichern beschäftigt – bitte kurz erneut versuchen" };
+var WMS_REFURB_LOCK_PREFIX = "wmsRefurbWriteLock:";
+var WMS_REFURB_LOCK_TTL_SEC = 35;
+
+function withRefurbStockLock_(stockId, fn) {
+  var sid = normalizeStockId(stockId || "");
+  var key = WMS_REFURB_LOCK_PREFIX + (sid || "__GLOBAL__");
+  var token = String(Date.now()) + "-" + Math.random().toString(36).slice(2, 10);
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) { cache = null; }
+  var acquired = false;
+  var deadline = Date.now() + 20000;
+
+  if (cache) {
+    while (Date.now() < deadline) {
+      var scriptLock = null;
+      var gotScriptLock = false;
+      try {
+        scriptLock = LockService.getScriptLock();
+        gotScriptLock = scriptLock.tryLock(2500);
+      } catch (lockErr) {
+        gotScriptLock = false;
+      }
+      try {
+        var cur = cache.get(key);
+        if (!cur) {
+          cache.put(key, token, WMS_REFURB_LOCK_TTL_SEC);
+          acquired = true;
+        }
+      } catch (cacheErr) {
+        acquired = true;
+      } finally {
+        if (gotScriptLock && scriptLock) {
+          try { scriptLock.releaseLock(); } catch (relErr) {}
+        }
+      }
+      if (acquired) break;
+      Utilities.sleep(250 + Math.floor(Math.random() * 200));
     }
+    if (!acquired) {
+      return { success: false, message: "Speichern für " + (sid || "Auftrag") + " gerade beschäftigt – bitte kurz erneut versuchen" };
+    }
+  }
+
+  try {
     return fn();
   } catch (err) {
     return { success: false, message: "Fehler: " + (err.message || String(err)) };
   } finally {
-    if (got) {
-      try { lock.releaseLock(); } catch (e) {}
+    if (cache && acquired) {
+      try {
+        if (cache.get(key) === token) cache.remove(key);
+      } catch (rmErr) {}
     }
   }
 }
@@ -5111,99 +5174,144 @@ function getAagLieferscheinByLs(receiptNumber) {
   }
 
   function saveKommentar(stockId, text, action, expectedKommentar, expectedRegal, source) {
-    return withRefurbDocumentLock_(function() {
-      stockId = normalizeStockId(stockId);
-      action = String(action || "speichern");
-      text = formatAnlieferungPartLines_(text);
-      source = String(source || "").toLowerCase();
-      if (source === "nachbestellung") {
-        var nbForced = saveNachbestellungKommentarUndRegal_(stockId, text, "", expectedKommentar, expectedRegal, true);
-        if (nbForced) return nbForced;
-        return { success: false, message: "Stock-ID nicht in Nachbestellung gefunden!" };
-      }
+    stockId = normalizeStockId(stockId);
+    action = String(action || "speichern");
+    text = formatAnlieferungPartLines_(text);
+    source = String(source || "").toLowerCase();
+    if (source === "nachbestellung") {
+      var nbForced = saveNachbestellungKommentarUndRegal_(stockId, text, "", expectedKommentar, expectedRegal, true);
+      if (nbForced) return nbForced;
+      return { success: false, message: "Stock-ID nicht in Nachbestellung gefunden!" };
+    }
+    var locked = withRefurbStockLock_(stockId, function() {
       var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
-      if (!sheet) return { success: false, message: "Reiter 'Refurbisment List' fehlt!" };
+      if (!sheet) return { found: true, success: false, message: "Reiter 'Refurbisment List' fehlt!" };
       var lastRow = Math.max(2, sheet.getLastRow());
       var data = sheet.getRange(1, 2, lastRow, 1).getValues();
 
       for (var i = 1; i < data.length; i++) {
         if (cellMatchesStockId(data[i][0], stockId)) {
           var row = i + 1;
-          var oldText = String(sheet.getRange(row, 25).getValue() || "");
-          var sheetRegal = String(sheet.getRange(row, 28).getValue() || "").trim();
+          var priorSnapshot = readRefurbRowState_(sheet, row);
+          var oldText = priorSnapshot.kommentar;
+          var sheetRegal = priorSnapshot.regal;
           if (!baselinesMatch_(oldText, sheetRegal, expectedKommentar, expectedRegal)) {
-            return buildConcurrencyConflict_(oldText, sheetRegal);
+            var conflictRes = buildConcurrencyConflict_(oldText, sheetRegal);
+            conflictRes.found = true;
+            return conflictRes;
           }
-          var priorSnapshot = readRefurbPriorSnapshot_(sheet, row);
           sheet.getRange(row, 25).setValue(text);
           SpreadsheetApp.flush();
           var check = formatAnlieferungPartLines_(sheet.getRange(row, 25).getValue());
-          if (check != text) return { success: false, message: "Fehler beim Verifizieren!" };
-
-          var verlaufEntry = logKommentarVerlauf_(stockId, oldText, text, action, sheetRegal);
-          var dateResult = applyTrackingDateIfEmpty(stockId);
-          var msg = "Kommentar gespeichert!";
-          if (dateResult.updated) msg += " Datum gesetzt!";
-          if (!dateResult.success) msg += " " + dateResult.message;
+          if (check != text) return { found: true, success: false, message: "Fehler beim Verifizieren!" };
           return {
+            found: true,
             success: true,
-            message: msg,
-            verlaufEntry: verlaufEntry,
-            savedKommentar: text,
-            savedRegal: sheetRegal,
+            oldText: oldText,
+            sheetRegal: sheetRegal,
             priorSnapshot: priorSnapshot
           };
         }
       }
+      return { found: false, success: true };
+    });
+
+    if (!locked) return { success: false, message: "Speichern fehlgeschlagen" };
+    if (locked.conflict) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.success) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.found) {
       var nbSave = saveNachbestellungKommentarUndRegal_(stockId, text, "", expectedKommentar, expectedRegal);
       if (nbSave) return nbSave;
       return { success: false, message: "Stock-ID nicht gefunden!" };
-    });
+    }
+
+    var verlaufEntry = logKommentarVerlauf_(stockId, locked.oldText, text, action, locked.sheetRegal);
+    var dateResult = applyTrackingDateIfEmpty(stockId);
+    var msg = "Kommentar gespeichert!";
+    if (dateResult.updated) msg += " Datum gesetzt!";
+    if (!dateResult.success) msg += " " + dateResult.message;
+    return {
+      success: true,
+      message: msg,
+      verlaufEntry: verlaufEntry,
+      savedKommentar: text,
+      savedRegal: locked.sheetRegal,
+      priorSnapshot: locked.priorSnapshot
+    };
   }
   
   function einlagern(stockId, regal, expectedKommentar, expectedRegal) {
-    return withRefurbDocumentLock_(function() {
-      stockId = normalizeStockId(stockId);
-      regal = String(regal || "").trim();
-      if (!stockId) return { success: false, message: "Keine Stock-ID" };
-      if (!regal) return { success: false, message: "Bitte Regal auswählen!" };
+    stockId = normalizeStockId(stockId);
+    regal = String(regal || "").trim();
+    if (!stockId) return { success: false, message: "Keine Stock-ID" };
+    if (!regal) return { success: false, message: "Bitte Regal auswählen!" };
+    var locked = withRefurbStockLock_(stockId, function() {
       var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
-      if (!sheet) return { success: false, message: "Reiter 'Refurbisment List' fehlt!" };
+      if (!sheet) return { found: true, success: false, message: "Reiter 'Refurbisment List' fehlt!" };
       var lastRow = Math.max(2, sheet.getLastRow());
       var data = sheet.getRange(1, 2, lastRow, 1).getValues();
 
       for (var i = 1; i < data.length; i++) {
         if (cellMatchesStockId(data[i][0], stockId)) {
           var row = i + 1;
-          var sheetKommentar = String(sheet.getRange(row, 25).getValue() || "");
-          var sheetRegal = String(sheet.getRange(row, 28).getValue() || "").trim();
+          var priorSnapshot = readRefurbRowState_(sheet, row);
+          var sheetKommentar = priorSnapshot.kommentar;
+          var sheetRegal = priorSnapshot.regal;
           if (!baselinesMatch_(sheetKommentar, sheetRegal, expectedKommentar, expectedRegal)) {
-            return buildConcurrencyConflict_(sheetKommentar, sheetRegal);
+            var conflictRes = buildConcurrencyConflict_(sheetKommentar, sheetRegal);
+            conflictRes.found = true;
+            return conflictRes;
           }
-          var priorSnapshot = readRefurbPriorSnapshot_(sheet, row);
           sheet.getRange(row, 28).setValue(regal);
           SpreadsheetApp.flush();
           var check = sheet.getRange(row, 28).getValue();
-          if (check != regal) return { success: false, message: "Fehler beim Verifizieren!" };
-          var verlaufEntry = logRegalVerlauf_(stockId, sheetRegal, regal, "speichern+regal");
+          if (check != regal) return { found: true, success: false, message: "Fehler beim Verifizieren!" };
           return {
+            found: true,
             success: true,
-            message: "In " + regal + " eingelagert!",
-            savedKommentar: sheetKommentar,
-            savedRegal: regal,
-            verlaufEntry: verlaufEntry,
+            sheetKommentar: sheetKommentar,
+            sheetRegal: sheetRegal,
             priorSnapshot: priorSnapshot
           };
         }
       }
+      return { found: false, success: true };
+    });
+
+    if (!locked) return { success: false, message: "Speichern fehlgeschlagen" };
+    if (locked.conflict) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.success) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.found) {
       var nbSave = saveNachbestellungKommentarUndRegal_(stockId, expectedKommentar, regal, expectedKommentar, expectedRegal);
       if (nbSave) return nbSave;
       return { success: false, message: "Stock-ID nicht gefunden!" };
-    });
+    }
+
+    var verlaufEntry = logRegalVerlauf_(stockId, locked.sheetRegal, regal, "speichern+regal");
+    return {
+      success: true,
+      message: "In " + regal + " eingelagert!",
+      savedKommentar: locked.sheetKommentar,
+      savedRegal: regal,
+      verlaufEntry: verlaufEntry,
+      priorSnapshot: locked.priorSnapshot
+    };
   }
 
   function assignRegalToRefurb_(stockId, regal) {
-    var locked = withRefurbDocumentLock_(function() {
+    var locked = withRefurbStockLock_(stockId, function() {
       var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
       if (!sheet) return { found: false, success: false, message: "Reiter 'Refurbisment List' fehlt!" };
       var lastRow = Math.max(2, sheet.getLastRow());
@@ -5426,21 +5534,21 @@ function getAagLieferscheinByLs(receiptNumber) {
   }
 
   function saveKommentarUndRegal(stockId, text, regal, expectedKommentar, expectedRegal, source) {
-    return withRefurbDocumentLock_(function() {
-      stockId = normalizeStockId(stockId);
-      regal = String(regal || "").trim();
-      text = formatAnlieferungPartLines_(text);
-      source = String(source || "").toLowerCase();
-      if (!stockId) return { success: false, message: "Keine Stock-ID" };
-      if (!text.trim()) return { success: false, message: "Bitte erst Kommentar eintragen!" };
-      if (source === "nachbestellung") {
-        var nbForced = saveNachbestellungKommentarUndRegal_(stockId, text, regal, expectedKommentar, expectedRegal, true);
-        if (nbForced) return nbForced;
-        return { success: false, message: "Stock-ID nicht in Nachbestellung gefunden!" };
-      }
+    stockId = normalizeStockId(stockId);
+    regal = String(regal || "").trim();
+    text = formatAnlieferungPartLines_(text);
+    source = String(source || "").toLowerCase();
+    if (!stockId) return { success: false, message: "Keine Stock-ID" };
+    if (!text.trim()) return { success: false, message: "Bitte erst Kommentar eintragen!" };
+    if (source === "nachbestellung") {
+      var nbForced = saveNachbestellungKommentarUndRegal_(stockId, text, regal, expectedKommentar, expectedRegal, true);
+      if (nbForced) return nbForced;
+      return { success: false, message: "Stock-ID nicht in Nachbestellung gefunden!" };
+    }
 
+    var locked = withRefurbStockLock_(stockId, function() {
       var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
-      if (!sheet) return { success: false, message: "Reiter 'Refurbisment List' fehlt!" };
+      if (!sheet) return { found: true, success: false, message: "Reiter 'Refurbisment List' fehlt!" };
 
       var lastRow = Math.max(2, sheet.getLastRow());
       var data = sheet.getRange(1, 2, lastRow, 1).getValues();
@@ -5448,57 +5556,79 @@ function getAagLieferscheinByLs(receiptNumber) {
       for (var i = 1; i < data.length; i++) {
         if (cellMatchesStockId(data[i][0], stockId)) {
           var row = i + 1;
-          var oldText = String(sheet.getRange(row, 25).getValue() || "");
-          var sheetRegal = String(sheet.getRange(row, 28).getValue() || "").trim();
+          var priorSnapshot = readRefurbRowState_(sheet, row);
+          var oldText = priorSnapshot.kommentar;
+          var sheetRegal = priorSnapshot.regal;
           if (!baselinesMatch_(oldText, sheetRegal, expectedKommentar, expectedRegal)) {
-            return buildConcurrencyConflict_(oldText, sheetRegal);
+            var conflictRes = buildConcurrencyConflict_(oldText, sheetRegal);
+            conflictRes.found = true;
+            return conflictRes;
           }
-          var priorSnapshot = readRefurbPriorSnapshot_(sheet, row);
-          sheet.getRange(row, 25).setValue(text);
+          sheet.getRange(row, 25, 1, 2).setValues([[text, "Teilweise angeliefert"]]);
           sheet.getRange(row, 25).setBackground("#ff0000");
-          sheet.getRange(row, 26).setValue("Teilweise angeliefert");
           if (regal) {
             sheet.getRange(row, 28).setValue(regal);
           }
           SpreadsheetApp.flush();
 
-          var commentCheck = formatAnlieferungPartLines_(sheet.getRange(row, 25).getValue());
-          var statusCheck = String(sheet.getRange(row, 26).getValue() || "").trim();
+          var verify = sheet.getRange(row, 25, 1, 4).getValues()[0];
+          var commentCheck = formatAnlieferungPartLines_(verify[0]);
+          var statusCheck = String(verify[1] == null ? "" : verify[1]).trim();
           if (commentCheck != text || statusCheck !== "Teilweise angeliefert") {
-            return { success: false, message: "Fehler beim Verifizieren!" };
+            return { found: true, success: false, message: "Fehler beim Verifizieren!" };
           }
           var finalRegal = regal || sheetRegal;
           if (regal) {
-            var regalCheck = String(sheet.getRange(row, 28).getValue() || "").trim();
-            if (regalCheck !== regal) return { success: false, message: "Fehler beim Verifizieren!" };
+            var regalCheck = String(verify[3] == null ? "" : verify[3]).trim();
+            if (regalCheck !== regal) return { found: true, success: false, message: "Fehler beim Verifizieren!" };
             finalRegal = regalCheck;
           }
-
-          var verlaufAction = regal ? "speichern+regal" : "speichern+status";
-          var verlaufEntry = logKommentarVerlauf_(stockId, oldText, text, verlaufAction, sheetRegal);
-          var verlaufRegalEntry = regal ? logRegalVerlauf_(stockId, sheetRegal, regal, "speichern+regal") : null;
-          var dateResult = applyTrackingDateIfEmpty(stockId);
-          var msg = regal
-            ? "Kommentar und Regal gespeichert! Status auf Teilweise angeliefert gesetzt."
-            : "Kommentar gespeichert! Status auf Teilweise angeliefert gesetzt.";
-          if (dateResult.updated) msg += " Datum gesetzt!";
-          if (!dateResult.success) msg += " " + dateResult.message;
           return {
+            found: true,
             success: true,
-            message: msg,
-            verlaufEntry: verlaufEntry,
-            verlaufRegalEntry: verlaufRegalEntry,
-            savedKommentar: text,
-            savedRegal: finalRegal,
+            oldText: oldText,
+            sheetRegal: sheetRegal,
+            finalRegal: finalRegal,
             priorSnapshot: priorSnapshot
           };
         }
       }
+      return { found: false, success: true };
+    });
 
+    if (!locked) return { success: false, message: "Speichern fehlgeschlagen" };
+    if (locked.conflict) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.success) {
+      delete locked.found;
+      return locked;
+    }
+    if (!locked.found) {
       var nbSave = saveNachbestellungKommentarUndRegal_(stockId, text, regal, expectedKommentar, expectedRegal);
       if (nbSave) return nbSave;
       return { success: false, message: "Stock-ID nicht gefunden!" };
-    });
+    }
+
+    var verlaufAction = regal ? "speichern+regal" : "speichern+status";
+    var verlaufEntry = logKommentarVerlauf_(stockId, locked.oldText, text, verlaufAction, locked.sheetRegal);
+    var verlaufRegalEntry = regal ? logRegalVerlauf_(stockId, locked.sheetRegal, regal, "speichern+regal") : null;
+    var dateResult = applyTrackingDateIfEmpty(stockId);
+    var msg = regal
+      ? "Kommentar und Regal gespeichert! Status auf Teilweise angeliefert gesetzt."
+      : "Kommentar gespeichert! Status auf Teilweise angeliefert gesetzt.";
+    if (dateResult.updated) msg += " Datum gesetzt!";
+    if (!dateResult.success) msg += " " + dateResult.message;
+    return {
+      success: true,
+      message: msg,
+      verlaufEntry: verlaufEntry,
+      verlaufRegalEntry: verlaufRegalEntry,
+      savedKommentar: text,
+      savedRegal: locked.finalRegal,
+      priorSnapshot: locked.priorSnapshot
+    };
   }
 
   function getNachbestellungRegalOverviewEntries() {
@@ -5622,44 +5752,65 @@ function getAagLieferscheinByLs(receiptNumber) {
       stockId = normalizeStockId(stockId);
       if (!stockId) return { success: false, message: "Keine Stock-ID", oldRegal: "LEER", carolUrl: "" };
 
-      var ss = SpreadsheetApp.getActiveSpreadsheet();
-      var log = [];
-      var result = { success: false, oldRegal: "LEER", carolUrl: "" };
+      var locked = withRefurbStockLock_(stockId, function() {
+        var ss = SpreadsheetApp.getActiveSpreadsheet();
+        var sheetRefurb = ss.getSheetByName("Refurbisment List");
+        if (!sheetRefurb) return { success: false, message: "Reiter Refurbisment List fehlt!", oldRegal: "LEER", carolUrl: "" };
 
+        var lastRowRefurb = Math.max(2, sheetRefurb.getLastRow());
+        var dataRefurb = sheetRefurb.getRange(1, 2, lastRowRefurb, 1).getValues();
+        var foundRow = -1;
+        for (var j = 0; j < dataRefurb.length; j++) {
+          if (cellMatchesStockId(dataRefurb[j][0], stockId)) {
+            foundRow = j + 1;
+            break;
+          }
+        }
+        if (foundRow === -1) {
+          return { success: false, message: "Stock-ID " + stockId + " in Refurbisment List nicht gefunden!", oldRegal: "LEER", carolUrl: "" };
+        }
+
+        var priorSnapshot = readRefurbRowState_(sheetRefurb, foundRow);
+        var oldRegal = priorSnapshot.regal || "LEER";
+        var carolUrl = getSheetCarolUrl_(sheetRefurb, foundRow) || String(sheetRefurb.getRange(foundRow, 3).getValue() || "");
+
+        sheetRefurb.getRange(foundRow, 25).setBackground("#00FF00");
+        sheetRefurb.getRange(foundRow, 26).setValue("Herausgegeben");
+        sheetRefurb.getRange(foundRow, 28).setValue("Tagesliste");
+        SpreadsheetApp.flush();
+
+        return {
+          success: true,
+          foundRow: foundRow,
+          oldRegal: oldRegal,
+          carolUrl: carolUrl,
+          priorSnapshot: priorSnapshot
+        };
+      });
+
+      if (!locked || !locked.success) {
+        return {
+          success: false,
+          message: (locked && locked.message) || "Tagesliste fehlgeschlagen",
+          oldRegal: "LEER",
+          carolUrl: ""
+        };
+      }
+
+      var log = [];
       var dateResult = applyTrackingDateIfEmpty(stockId);
       if (dateResult.updated) log.push("Datum gesetzt");
       if (dateResult.success && !dateResult.updated) log.push("Datum bereits vorhanden");
       if (!dateResult.success) log.push(dateResult.message);
+      log.push("Zeile " + locked.foundRow + " auf Tagesliste gesetzt");
 
-      var sheetRefurb = ss.getSheetByName("Refurbisment List");
-      if (!sheetRefurb) return { success: false, message: "Reiter Refurbisment List fehlt!", oldRegal: "LEER", carolUrl: "" };
-
-      var lastRowRefurb = Math.max(2, sheetRefurb.getLastRow());
-      var dataRefurb = sheetRefurb.getRange(1, 2, lastRowRefurb, 1).getValues();
-      var foundRow = -1;
-      for (var j = 0; j < dataRefurb.length; j++) {
-        if (cellMatchesStockId(dataRefurb[j][0], stockId)) {
-          foundRow = j + 1;
-          break;
-        }
-      }
-      if (foundRow === -1) {
-        return { success: false, message: "Stock-ID " + stockId + " in Refurbisment List nicht gefunden!", oldRegal: "LEER", carolUrl: "" };
-      }
-
-      result.oldRegal = String(sheetRefurb.getRange(foundRow, 28).getValue() || "LEER");
-      result.carolUrl = getSheetCarolUrl_(sheetRefurb, foundRow) || String(sheetRefurb.getRange(foundRow, 3).getValue() || "");
-      result.priorSnapshot = readRefurbPriorSnapshot_(sheetRefurb, foundRow);
-
-      sheetRefurb.getRange(foundRow, 25).setBackground("#00FF00");
-      sheetRefurb.getRange(foundRow, 26).setValue("Herausgegeben");
-      sheetRefurb.getRange(foundRow, 28).setValue("Tagesliste");
-      SpreadsheetApp.flush();
-
-      result.success = true;
-      log.push("Zeile " + foundRow + " auf Tagesliste gesetzt");
-      result.message = log.join(" | ");
-      return result;
+      return {
+        success: true,
+        oldRegal: locked.oldRegal,
+        carolUrl: locked.carolUrl,
+        priorSnapshot: locked.priorSnapshot,
+        message: log.join(" | ")
+      };
     } catch (err) {
       return { success: false, message: "Fehler: " + err.message, oldRegal: "LEER", carolUrl: "" };
     }
@@ -6502,14 +6653,10 @@ function trashWerkstattauftragTempFile_(fileId) {
 }
 
 function buildWerkstattauftragPrint_(stockId, beschreibung, strictDesc) {
-  var lock = LockService.getScriptLock();
+  var lock = null;
   var gotLock = false;
   var tempId = "";
   try {
-    gotLock = lock.tryLock(45000);
-    if (!gotLock) {
-      return { success: false, message: "Werkstattauftrag beschäftigt – bitte kurz erneut versuchen", printB64: "" };
-    }
     stockId = normalizeStockId(stockId);
     if (!stockId) return { success: false, message: "Keine Stock-ID", printB64: "" };
 
@@ -6545,6 +6692,11 @@ function buildWerkstattauftragPrint_(stockId, beschreibung, strictDesc) {
     }
 
     if (!pdf.success) {
+      lock = LockService.getScriptLock();
+      gotLock = lock.tryLock(30000);
+      if (!gotLock) {
+        return { success: false, message: "Werkstattauftrag beschäftigt – bitte kurz erneut versuchen", printB64: "" };
+      }
       filled = fillWerkstattauftragSheet_(template, stockId, beschreibung);
       SpreadsheetApp.flush();
       Utilities.sleep(500);
@@ -6566,7 +6718,7 @@ function buildWerkstattauftragPrint_(stockId, beschreibung, strictDesc) {
     return { success: false, message: "Auftrag Fehler: " + err.message, printB64: "" };
   } finally {
     trashWerkstattauftragTempFile_(tempId);
-    if (gotLock) {
+    if (gotLock && lock) {
       try { lock.releaseLock(); } catch (e3) {}
     }
   }

@@ -45,6 +45,8 @@
   var CAROL_BG_TIMEOUT_MS = 120000;
   var saveKommentarRegalInflight = {};
   var carolMissionInflight = {};
+  var carolPartsOkByStock = {};
+  var carolNotOrderedByStock = {};
   var shelfSelectIgnoreChange = false;
   var baselineKommentar = "";
   var baselineRegal = "";
@@ -1320,6 +1322,17 @@
     wmsBeep('ok');
   }
 
+  function isTransientSaveErrorMsg(msg) {
+    var s = String(msg || '').toLowerCase();
+    return s.indexOf('beschäftigt') !== -1
+      || s.indexOf('timeout') !== -1
+      || s.indexOf('serverfehler') !== -1
+      || s.indexOf('temporarily') !== -1
+      || s.indexOf('try again') !== -1
+      || s.indexOf('service invoked too many times') !== -1
+      || s.indexOf('lockservice') !== -1;
+  }
+
   function runToastRetry(toast, retry) {
     if (!toast || !retry || toast._wmsBusy) return;
     toast._wmsBusy = true;
@@ -1335,6 +1348,92 @@
           return;
         }
         if (res && res.success) {
+          if (retry.kind === 'carol') {
+            var sid = normalizeStockIdJs(retry.stockId);
+            var snap = (res && res.priorSnapshot) || retry.priorSnapshot || null;
+            applyToastSaveSideEffects(retry, res);
+            if (carolNotOrderedByStock[sid]) {
+              finishToastRetryOk(toast, retry, {
+                message: 'Kommentar gespeichert. Auftrag blieb wegen „Not ordered“ NICHT auf Tagesliste.',
+                priorSnapshot: snap
+              });
+              return;
+            }
+            if (retry.carolPartsOk || carolPartsOkByStock[sid]) {
+              setToastLoading(toast, 'Setze Tagesliste…', sid);
+              var dymoResult = isAutoDymoOnOpen()
+                ? { success: true, skipped: true, message: 'Auto DYMO schon beim Öffnen' }
+                : sendDymoPrint({ silent: true, requireInitials: true, stockId: sid });
+              google.script.run
+                .withSuccessHandler(function(res2) {
+                  if (res2 && res2.success) {
+                    var tagesRetry = {
+                      kind: 'tagesliste',
+                      stockId: sid,
+                      priorSnapshot: snap || (res2 && res2.priorSnapshot) || null
+                    };
+                    var regalShown = formatOldRegalDisplay(res2.oldRegal);
+                    if (/^regal\b/i.test(regalShown)) regalShown = regalShown.replace(/^regal\s*/i, '');
+                    var finalStatus = '✅ Kommentar gespeichert. Auftrag auf Tagesliste gesetzt.';
+                    if (dymoResult.skipped) finalStatus += ' DYMO übersprungen.';
+                    else if (dymoResult.success) finalStatus += ' DYMO Druck gesendet.';
+                    if (!dymoResult.success && !dymoResult.skipped) finalStatus += ' DYMO Fehler: ' + dymoResult.message;
+                    finalStatus += ' Regal ' + regalShown + '.';
+                    setStatus(finalStatus, '#56d364');
+                    applyToastSaveSideEffects(tagesRetry, res2);
+                    finishToastRetryOk(toast, tagesRetry, {
+                      message: finalStatus,
+                      priorSnapshot: tagesRetry.priorSnapshot
+                    });
+                    return;
+                  }
+                  var failMsg = (res2 && res2.message) ? res2.message : 'Unbekannter Fehler';
+                  setStatus('❌ FEHLER: ' + failMsg, '#f85149');
+                  finishToastRetryFail(toast, { kind: 'tagesliste', stockId: sid, priorSnapshot: snap }, failMsg);
+                })
+                .withFailureHandler(function(err2) {
+                  var failMsg2 = err2 && err2.message ? err2.message : String(err2 || 'Serverfehler');
+                  setStatus('❌ Serverfehler: ' + failMsg2, '#f85149');
+                  finishToastRetryFail(toast, { kind: 'tagesliste', stockId: sid, priorSnapshot: snap }, failMsg2);
+                })
+                .triggerCarolMission(sid);
+              return;
+            }
+            if (activeCarolWindow && !activeCarolWindow.closed && normalizeStockIdJs(activeCarolStockId) === sid && !carolMissionInflight[sid]) {
+              var retryToken = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
+              var retryTimerId = setTimeout(function() {
+                if (!finishCarolMissionJob(sid, retryToken)) return;
+                if (normalizeStockIdJs(currentStock) === sid) {
+                  var btnCarolEl = document.getElementById('btnCarol');
+                  if (btnCarolEl) btnCarolEl.disabled = false;
+                }
+                showStickyToast('err', 'Speichern unklar / Timeout', sid + ' — Tagesliste/Carol: Bitte erneut speichern.', {
+                  retry: { kind: 'tagesliste', stockId: sid, priorSnapshot: snap }
+                });
+              }, CAROL_BG_TIMEOUT_MS);
+              carolMissionInflight[sid] = {
+                token: retryToken,
+                timerId: retryTimerId,
+                stockId: sid,
+                kommentarSaved: true,
+                carolPartsOk: false,
+                carolBlocked: false,
+                tageslisteStarted: false,
+                priorSnapshot: snap,
+                carolRetry: retry
+              };
+              finishToastRetryOk(toast, retry, {
+                message: 'Kommentar gespeichert — warte auf Carol Spare-Parts-Check…',
+                priorSnapshot: snap
+              });
+              return;
+            }
+            finishToastRetryOk(toast, retry, {
+              message: (res && res.message) || 'Kommentar gespeichert.',
+              priorSnapshot: snap
+            });
+            return;
+          }
           applyToastSaveSideEffects(retry, res);
           finishToastRetryOk(toast, retry, res);
           return;
@@ -2083,6 +2182,7 @@
         regal: retry.regal,
         action: retry.action,
         source: retry.source || '',
+        carolPartsOk: !!retry.carolPartsOk,
         expectedKommentar: kommentar,
         expectedRegal: regal
       };
@@ -9867,7 +9967,7 @@
         }
         loadRefurbishmentCache(true);
         loadKommentarVerlaufCache(true);
-        if (noRegal) {
+        if (!savedRegal) {
           setStatus("✅ " + res.message + " ⚠️ Kein Regal vergeben!", "#F27420");
           showStickyToast(
             'ok',
@@ -10372,6 +10472,10 @@
     if (evId && carolHandledEventIds[evId]) return;
     if (evId) carolHandledEventIds[evId] = true;
     var sid = findCarolInflightKey(data && data.stockId);
+    if (sid) {
+      carolNotOrderedByStock[sid] = Date.now();
+      delete carolPartsOkByStock[sid];
+    }
     var job = sid ? carolMissionInflight[sid] : null;
     if (job) {
       job.carolBlocked = true;
@@ -10401,6 +10505,9 @@
     if (evId && carolHandledEventIds[evId]) return;
     if (evId) carolHandledEventIds[evId] = true;
     var sid = findCarolInflightKey(data && data.stockId);
+    if (sid && !carolNotOrderedByStock[sid]) {
+      carolPartsOkByStock[sid] = Date.now();
+    }
     var job = sid ? carolMissionInflight[sid] : null;
     if (!job || job.carolBlocked) return;
     job.carolPartsOk = true;
@@ -10447,6 +10554,9 @@
       }
       if (d.type !== 'arasaka_carol_done') return;
       var sid = findCarolInflightKey(d.stockId);
+      if (sid && !carolNotOrderedByStock[sid]) {
+        carolPartsOkByStock[sid] = Date.now();
+      }
       var job = sid ? carolMissionInflight[sid] : null;
       if (job && !job.carolBlocked && !job.carolPartsOk) {
         job.carolPartsOk = true;
@@ -10608,6 +10718,8 @@
     }
 
     delete pzCarolDeliverQueue[stockId];
+    delete carolPartsOkByStock[stockId];
+    delete carolNotOrderedByStock[stockId];
     var autoBase = String(currentCarolUrl || '').replace(/[?&]arasaka_[^=&]*=[^&]*/g, '').replace(/\?&/g, '?').replace(/[?&]$/, '');
     var autoUrl = autoBase + (autoBase.indexOf('?') >= 0 ? '&' : '?') + 'arasaka_auto=1&arasaka_stock=' + encodeURIComponent(stockId);
     var carolWindow = window.open(autoUrl, opts.windowName || '_blank');
@@ -10628,6 +10740,7 @@
       stockId: stockId,
       text: text,
       action: 'carol',
+      carolPartsOk: false,
       expectedKommentar: carolExpectedKommentar,
       expectedRegal: carolExpectedRegal,
       source: currentWmsSource || ''
@@ -10640,6 +10753,7 @@
         document.getElementById('btnCarol').disabled = false;
       }
       setStatus("⚠️ Speichern unklar / Timeout – " + stockId, "#f85149");
+      carolRetry.carolPartsOk = !!((curJob && curJob.carolPartsOk) || carolPartsOkByStock[stockId]);
       var timeoutRetry = (curJob && curJob.tageslisteStarted && curJob.priorSnapshot)
         ? { kind: 'tagesliste', stockId: stockId, priorSnapshot: curJob.priorSnapshot }
         : carolRetry;
@@ -10663,50 +10777,78 @@
       carolRetry: carolRetry
     };
 
-    google.script.run
-      .withSuccessHandler(function(res) {
-        var job = carolMissionInflight[stockId];
-        if (!job || job.token !== token || job.carolBlocked) return;
-        if (res && res.conflict) {
-          finishCarolMissionJob(stockId, token);
+    function runCarolCommentSave(attempt) {
+      google.script.run
+        .withSuccessHandler(function(res) {
+          var job = carolMissionInflight[stockId];
+          if (!job || job.token !== token || job.carolBlocked) return;
+          if (res && res.conflict) {
+            carolRetry.carolPartsOk = !!(job.carolPartsOk || carolPartsOkByStock[stockId]);
+            finishCarolMissionJob(stockId, token);
+            if (normalizeStockIdJs(currentStock) === stockId) {
+              document.getElementById('btnCarol').disabled = false;
+            }
+            handleSaveConcurrencyConflict(res, stockId, carolRetry);
+            return;
+          }
+          if(!res || !res.success) {
+            var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
+            if (attempt < 1 && isTransientSaveErrorMsg(errMsg)) {
+              setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + "…", "#F27420");
+              setTimeout(function() {
+                var liveJob = carolMissionInflight[stockId];
+                if (!liveJob || liveJob.token !== token || liveJob.carolBlocked) return;
+                runCarolCommentSave(attempt + 1);
+              }, 1500);
+              return;
+            }
+            carolRetry.carolPartsOk = !!(job.carolPartsOk || carolPartsOkByStock[stockId]);
+            finishCarolMissionJob(stockId, token);
+            if (normalizeStockIdJs(currentStock) === stockId) {
+              document.getElementById('btnCarol').disabled = false;
+            }
+            setStatus("❌ FEHLER: " + errMsg, "#f85149");
+            showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: carolRetry });
+            return;
+          }
+          job.priorSnapshot = res.priorSnapshot || null;
+          job.kommentarSaved = true;
+          if (normalizeStockIdJs(currentStock) === stockId) {
+            setBaselines(text, carolExpectedRegal);
+          }
+          handleVerlaufSaveSuccess(res);
+          if (job.carolPartsOk || carolPartsOkByStock[stockId]) {
+            job.carolPartsOk = true;
+            maybeProceedCarolToTagesliste(stockId, token);
+          } else {
+            setStatus("🔎 Kommentar gespeichert — warte auf Carol Spare-Parts-Check…", "#3FA0DB");
+          }
+        })
+        .withFailureHandler(function(err) {
+          var job = carolMissionInflight[stockId];
+          if (!job || job.token !== token || job.carolBlocked) return;
+          var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
+          if (attempt < 1) {
+            setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + "…", "#F27420");
+            setTimeout(function() {
+              var liveJob = carolMissionInflight[stockId];
+              if (!liveJob || liveJob.token !== token || liveJob.carolBlocked) return;
+              runCarolCommentSave(attempt + 1);
+            }, 1500);
+            return;
+          }
+          carolRetry.carolPartsOk = !!(job.carolPartsOk || carolPartsOkByStock[stockId]);
+          if (!finishCarolMissionJob(stockId, token)) return;
           if (normalizeStockIdJs(currentStock) === stockId) {
             document.getElementById('btnCarol').disabled = false;
           }
-          handleSaveConcurrencyConflict(res, stockId, carolRetry);
-          return;
-        }
-        if(!res || !res.success) {
-          finishCarolMissionJob(stockId, token);
-          if (normalizeStockIdJs(currentStock) === stockId) {
-            document.getElementById('btnCarol').disabled = false;
-          }
-          var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
-          setStatus("❌ FEHLER: " + errMsg, "#f85149");
-          showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: carolRetry });
-          return;
-        }
-        job.priorSnapshot = res.priorSnapshot || null;
-        job.kommentarSaved = true;
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          setBaselines(text, carolExpectedRegal);
-        }
-        handleVerlaufSaveSuccess(res);
-        if (job.carolPartsOk) {
-          maybeProceedCarolToTagesliste(stockId, token);
-        } else {
-          setStatus("🔎 Kommentar gespeichert — warte auf Carol Spare-Parts-Check…", "#3FA0DB");
-        }
-      })
-      .withFailureHandler(function(err) {
-        if (!finishCarolMissionJob(stockId, token)) return;
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          document.getElementById('btnCarol').disabled = false;
-        }
-        var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
-        setStatus("❌ Kommentarfehler: " + failMsg, "#f85149");
-        showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: carolRetry });
-      })
-      .saveKommentar(stockId, text, "carol", carolExpectedKommentar, carolExpectedRegal, currentWmsSource);
+          setStatus("❌ Kommentarfehler: " + failMsg, "#f85149");
+          showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: carolRetry });
+        })
+        .saveKommentar(stockId, text, "carol", carolExpectedKommentar, carolExpectedRegal, currentWmsSource);
+    }
+
+    runCarolCommentSave(0);
     return { success: true };
   }
 
