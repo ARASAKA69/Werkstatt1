@@ -33,6 +33,12 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.33",
+    date: "02.12.2026",
+    notes:
+      "• Auftrag-Sperre (Kollege noch in Stock-ID): Im Sperr-Fenster gibt es jetzt den Button „Kollegen rauswerfen & übernehmen“ (mit Sicherheits-Klick „Wirklich übernehmen?“). Damit kann ein blockierter Auftrag sofort übernommen werden, wenn jemand den PC verlassen hat — beim ausgeloggten Kollegen wird die Stock-ID automatisch geschlossen."
+  },
+  {
     version: "2.2.32",
     date: "01.12.2026",
     notes:
@@ -387,7 +393,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.32";
+const WMS_APP_VERSION = "2.2.33";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -2944,6 +2950,29 @@ function releaseStockEditLock(stockId) {
     }
     cache.remove(key);
     return { success: true, released: true, stockId: stockId };
+  } catch (err) {
+    return { success: false, message: err.message || String(err) };
+  }
+}
+
+function forceTakeoverStockEditLock(stockId) {
+  try {
+    stockId = normalizeStockId(stockId);
+    if (!stockId) return { success: false, message: "Keine Stock-ID" };
+    var email = getActiveUserEmail_();
+    var cache = CacheService.getScriptCache();
+    var key = stockEditLockKey_(stockId);
+    var existing = parseStockEditLock_(cache.get(key));
+    var previousEmail = (existing && existing.email) ? existing.email : "";
+    cache.put(key, encodeStockEditLock_(email), WMS_STOCK_LOCK_TTL_SEC);
+    return {
+      success: true,
+      occupied: false,
+      takenOver: true,
+      email: email,
+      previousEmail: previousEmail,
+      stockId: stockId
+    };
   } catch (err) {
     return { success: false, message: err.message || String(err) };
   }

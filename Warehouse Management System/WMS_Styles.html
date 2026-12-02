@@ -2609,6 +2609,28 @@
   .stock-lock-btn--ghost:hover {
     background: rgba(255, 255, 255, 0.08);
   }
+  .stock-lock-btn--danger {
+    background: rgba(248, 81, 73, 0.14);
+    border-color: rgba(248, 81, 73, 0.55);
+    color: #ff8e88;
+  }
+  .stock-lock-btn--danger:hover {
+    background: rgba(248, 81, 73, 0.24);
+    border-color: rgba(248, 81, 73, 0.85);
+    color: #ffd5d2;
+  }
+  .stock-lock-btn--danger.is-armed {
+    background: #dc2626;
+    border-color: #ef4444;
+    color: #ffffff;
+  }
+  .stock-lock-btn--danger.is-armed:hover {
+    filter: brightness(1.08);
+  }
+  .stock-lock-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
   html[data-theme="light"] .stock-lock-overlay {
     background: rgba(20, 24, 30, 0.45);
   }
@@ -2627,6 +2649,21 @@
     background: rgba(26, 31, 39, 0.04);
     border-color: rgba(26, 31, 39, 0.14);
     color: #1a1f27;
+  }
+  html[data-theme="light"] .stock-lock-btn--danger {
+    background: rgba(220, 38, 38, 0.08);
+    border-color: rgba(220, 38, 38, 0.45);
+    color: #b91c1c;
+  }
+  html[data-theme="light"] .stock-lock-btn--danger:hover {
+    background: rgba(220, 38, 38, 0.15);
+    border-color: rgba(220, 38, 38, 0.75);
+    color: #991b1b;
+  }
+  html[data-theme="light"] .stock-lock-btn--danger.is-armed {
+    background: #dc2626;
+    border-color: #b91c1c;
+    color: #ffffff;
   }
   html[data-theme="light"] .stock-lock-x {
     color: rgba(26, 31, 39, 0.55);

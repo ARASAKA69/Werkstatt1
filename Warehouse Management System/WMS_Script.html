@@ -1989,6 +1989,21 @@
     }
   }
 
+  function handleStockLockHeartbeatResponse(sid, res) {
+    if (!res || !res.success || !res.occupied) return;
+    if (normalizeStockIdJs(currentStock) !== sid || stockLockHeldId !== sid) return;
+    stockLockHeldId = "";
+    stopStockLockHeartbeat();
+    clearPersistedStockLock_(sid);
+    var newOwner = String(res.email || 'einem Kollegen');
+    resetWmsHudForNextOrder('⚠️ ' + sid + ' wurde von ' + newOwner + ' übernommen.');
+    showStickyToast(
+      'err',
+      '⚠️ Auftrag übernommen — ' + sid,
+      newOwner + ' hat diesen Auftrag übernommen. Deine Ansicht wurde automatisch freigegeben.'
+    );
+  }
+
   function startStockLockHeartbeat(stockId) {
     stopStockLockHeartbeat();
     var sid = normalizeStockIdJs(stockId);
@@ -1999,7 +2014,7 @@
         return;
       }
       google.script.run
-        .withSuccessHandler(function() {})
+        .withSuccessHandler(function(res) { handleStockLockHeartbeatResponse(sid, res); })
         .withFailureHandler(function() {})
         .heartbeatStockEditLock(sid);
     }, STOCK_LOCK_HEARTBEAT_MS);
@@ -2049,12 +2064,23 @@
     if (btnCarol && blocked) btnCarol.disabled = true;
   }
 
+  function resetStockLockKickButton() {
+    var btn = document.getElementById('stockLockKickBtn');
+    if (!btn) return;
+    btn.disabled = false;
+    btn._kickArmed = false;
+    btn._kickBusy = false;
+    btn.classList.remove('is-armed');
+    btn.textContent = 'Kollegen rauswerfen & übernehmen';
+  }
+
   function hideStockLockBlock() {
     var el = document.getElementById('stockLockOverlay');
     if (el) {
       el.classList.remove('open');
       el.setAttribute('aria-hidden', 'true');
     }
+    resetStockLockKickButton();
     stockLockBlocked = false;
     stockLockBlockedId = "";
     setStockEditInputsBlocked(false);
@@ -2071,8 +2097,9 @@
     if (emailEl) emailEl.textContent = mail;
     if (msgEl) {
       msgEl.textContent =
-        'Bitte im Lager nachfragen und Infos zusammenlegen. Mit Schließen öffnest du die frische Oberfläche für den nächsten Auftrag.';
+        'Bitte im Lager nachfragen oder den Kollegen rauswerfen, falls der PC verlassen wurde. Mit Schließen öffnest du die frische Oberfläche für den nächsten Auftrag.';
     }
+    resetStockLockKickButton();
     if (el) {
       el.classList.add('open');
       el.setAttribute('aria-hidden', 'false');
@@ -2089,9 +2116,64 @@
       if (ae && typeof ae.blur === 'function' && ae !== document.body) ae.blur();
     } catch (e) {}
     setStatus(
-      '⚠️ Kollege ' + mail + ' arbeitet gerade an ' + sid + ' – Dialog schließen für nächsten Auftrag.',
+      '⚠️ Kollege ' + mail + ' arbeitet gerade an ' + sid + ' – schließen oder übernehmen.',
       '#F27420'
     );
+  }
+
+  function kickStockLockOwner() {
+    var sid = normalizeStockIdJs(stockLockBlockedId || currentStock);
+    var btn = document.getElementById('stockLockKickBtn');
+    if (!sid || !btn || btn._kickBusy) return;
+    if (!btn._kickArmed) {
+      btn._kickArmed = true;
+      btn.classList.add('is-armed');
+      btn.textContent = 'Wirklich rauswerfen & übernehmen?';
+      return;
+    }
+    btn._kickBusy = true;
+    btn.disabled = true;
+    btn.textContent = 'Übernehme…';
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (!res || !res.success) {
+          btn._kickBusy = false;
+          btn._kickArmed = false;
+          btn.disabled = false;
+          btn.classList.remove('is-armed');
+          btn.textContent = 'Kollegen rauswerfen & übernehmen';
+          var errMsg = (res && res.message) ? res.message : 'Übernahme fehlgeschlagen';
+          setStatus('❌ ' + errMsg, '#f85149');
+          return;
+        }
+        hideStockLockBlock();
+        stockLockHeldId = sid;
+        persistStockLockHeld_(sid);
+        startStockLockHeartbeat(sid);
+        toggleUI(true);
+        setStockEditInputsBlocked(false);
+        var btnCarolEl = document.getElementById('btnCarol');
+        if (btnCarolEl) btnCarolEl.disabled = !currentCarolUrl;
+        var prevMail = String((res && res.previousEmail) || '').trim();
+        var statusTxt = '✅ ' + sid + ' übernommen' + (prevMail ? (' (' + prevMail + ' ausgeloggt)') : '') + '.';
+        setStatus(statusTxt, '#56d364');
+        showStickyToast(
+          'ok',
+          '✅ Auftrag übernommen — ' + sid,
+          prevMail ? (prevMail + ' wurde aus dem Auftrag entfernt. Du kannst jetzt arbeiten.') : 'Auftrag ist jetzt für dich entsperrt.'
+        );
+        loadRefurbishmentCache(true);
+      })
+      .withFailureHandler(function(err) {
+        btn._kickBusy = false;
+        btn._kickArmed = false;
+        btn.disabled = false;
+        btn.classList.remove('is-armed');
+        btn.textContent = 'Kollegen rauswerfen & übernehmen';
+        var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
+        setStatus('❌ Übernahme fehlgeschlagen: ' + failMsg, '#f85149');
+      })
+      .forceTakeoverStockEditLock(sid);
   }
 
   function dismissStockLockBlock() {
@@ -10995,10 +11077,11 @@
       loadPzPartsCache(true);
       loadAagLieferscheinCache(true);
       if (stockLockHeldId && normalizeStockIdJs(currentStock) === stockLockHeldId) {
+        var heldSid = stockLockHeldId;
         google.script.run
-          .withSuccessHandler(function() {})
+          .withSuccessHandler(function(res) { handleStockLockHeartbeatResponse(heldSid, res); })
           .withFailureHandler(function() {})
-          .heartbeatStockEditLock(stockLockHeldId);
+          .heartbeatStockEditLock(heldSid);
       }
     }
   });
