@@ -295,134 +295,7 @@ body {
 }
 .stat-badge.done { color: #56d364; border-color: rgba(86, 211, 100, 0.4); }
 .stat-badge.err { color: #ff7b72; border-color: rgba(248, 81, 73, 0.4); }
-.stat-badge.warn { color: #ffb86c; border-color: rgba(249, 115, 22, 0.65); background: rgba(248, 81, 73, 0.16); }
 .stat-badge.wait { color: #8bcef7; border-color: rgba(63, 160, 219, 0.4); }
-.no-warn-card {
-  display: none;
-  flex-direction: column;
-  gap: 10px;
-  padding: 13px 15px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgba(58, 15, 18, 0.96) 0%, rgba(28, 12, 16, 0.96) 100%);
-  border: 2px solid #f85149;
-  box-shadow: 0 0 24px rgba(248, 81, 73, 0.28);
-}
-.no-warn-card.active { display: flex; }
-.no-warn-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.no-warn-title {
-  font-size: 13.5px;
-  font-weight: 900;
-  color: #ff7b72;
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
-}
-.no-warn-sub {
-  font-size: 12.5px;
-  color: #fecaca;
-  line-height: 1.4;
-}
-.no-warn-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.no-warn-item {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.34);
-  border: 1px solid rgba(248, 81, 73, 0.45);
-}
-.no-warn-item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.no-warn-sid {
-  font-family: "Consolas", monospace;
-  font-size: 15px;
-  font-weight: 900;
-  color: #ffffff;
-  letter-spacing: 0.5px;
-}
-.no-warn-link {
-  color: #7dd3fc;
-  font-size: 11.5px;
-  font-weight: 700;
-  text-decoration: none;
-}
-.no-warn-link:hover { text-decoration: underline; }
-.no-warn-parts {
-  margin-top: 4px;
-  font-size: 12px;
-  color: #fca5a5;
-  line-height: 1.4;
-}
-.no-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10050;
-  background: rgba(5, 7, 11, 0.84);
-  backdrop-filter: blur(8px);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-.no-modal-backdrop.open { display: flex; }
-.no-modal-card {
-  width: min(560px, 100%);
-  max-height: calc(100vh - 32px);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px 18px 16px;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #260d11 0%, #12161e 100%);
-  border: 2px solid #f85149;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72), 0 0 32px rgba(248, 81, 73, 0.4);
-}
-.no-modal-kicker {
-  font-size: 11.5px;
-  font-weight: 900;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #ff7b72;
-}
-.no-modal-title {
-  font-size: 18px;
-  font-weight: 900;
-  color: #fff5f5;
-  line-height: 1.25;
-}
-.no-modal-sub {
-  font-size: 12.5px;
-  color: #fecaca;
-  line-height: 1.45;
-}
-.no-modal-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  max-height: 46vh;
-}
-.no-modal-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .queue-list {
   display: flex;
   flex-direction: column;
@@ -452,19 +325,6 @@ body {
 .q-row.error {
   border-color: rgba(248, 81, 73, 0.65);
   background: rgba(248, 81, 73, 0.09);
-}
-.q-row.not-ordered {
-  border-color: #f85149;
-  background: rgba(248, 81, 73, 0.16);
-  box-shadow: 0 0 12px rgba(248, 81, 73, 0.22);
-}
-.q-not-ordered-parts {
-  width: 100%;
-  font-size: 11.5px;
-  color: #fca5a5;
-  padding-top: 4px;
-  border-top: 1px dashed rgba(248, 81, 73, 0.35);
-  line-height: 1.4;
 }
 .q-left {
   display: flex;
@@ -534,11 +394,6 @@ body {
 .q-row.error .q-state {
   color: #ff7b72;
   border-color: rgba(248, 81, 73, 0.55);
-}
-.q-row.not-ordered .q-state {
-  color: #fff5f5;
-  border-color: #f85149;
-  background: rgba(248, 81, 73, 0.35);
 }
 .empty-queue {
   text-align: center;
@@ -835,43 +690,17 @@ body.is-sidebar .sidebar-size-controls {
     <span id="statusText">Bereit — Stock-IDs oben einfügen. Sobald Carol eine Stock-ID auf Herausgegeben setzt, wird der Carol-Link in Spalte F grün markiert.</span>
   </div>
 
-  <div class="no-warn-card" id="notOrderedBanner" role="alert">
-    <div class="no-warn-head">
-      <span class="no-warn-title" id="notOrderedBannerTitle">⛔ AUSGABE GESTOPPT — TEILE IN CAROL NICHT BESTELLT</span>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-danger" id="btnCopyNotOrderedBanner">📋 Stock-IDs kopieren</button>
-        <button type="button" class="btn btn-orange" id="btnOpenNotOrderedModal">🔍 Details öffnen</button>
-      </div>
-    </div>
-    <div class="no-warn-sub">Bei folgenden Stock-IDs steht unter Spare Parts in Carol noch mindestens ein Teil auf <strong>Not ordered</strong>. Die Ausgabe dieser Kisten wurde gestoppt (Spalte F bleibt nicht grün):</div>
-    <div class="no-warn-list" id="notOrderedBannerList"></div>
-  </div>
-
   <div class="card">
     <div class="card-head">
       <div class="card-title">2. Abarbeitung &amp; Spalte F (Carol-Link Grün-Feedback)</div>
       <div class="progress-summary">
         <span class="stat-badge wait" id="statOpen">0 offen</span>
         <span class="stat-badge done" id="statDone">0 grün (Herausgegeben)</span>
-        <span class="stat-badge warn" id="statNotOrdered" style="display:none;">0 nicht bestellt</span>
         <span class="stat-badge err" id="statErr">0 Fehler</span>
       </div>
     </div>
     <div id="queueWrap" class="queue-list">
       <div class="empty-queue">Noch keine Stock-IDs in der Warteschlange.</div>
-    </div>
-  </div>
-</div>
-
-<div class="no-modal-backdrop" id="notOrderedModal" role="alertdialog" aria-modal="true" aria-labelledby="notOrderedModalTitle">
-  <div class="no-modal-card">
-    <div class="no-modal-kicker">⚠️ Carol Spare Parts Warnung</div>
-    <div class="no-modal-title" id="notOrderedModalTitle">Ausgabe gestoppt — Teile NICHT bestellt!</div>
-    <div class="no-modal-sub">Folgende Stock-IDs haben in Carol unter Spare Parts noch Positionen auf <strong>Not ordered</strong>. Diese Kisten wurden <strong>NICHT</strong> herausgegeben und <strong>NICHT</strong> grün markiert:</div>
-    <div class="no-modal-list" id="notOrderedModalList"></div>
-    <div class="no-modal-actions">
-      <button type="button" class="btn btn-orange" id="btnCopyNotOrderedModal">📋 Alle Stock-IDs kopieren</button>
-      <button type="button" class="btn btn-danger" id="btnCloseNotOrderedModal">Verstanden</button>
     </div>
   </div>
 </div>
@@ -898,9 +727,7 @@ var state = {
   bridgeCurrentSid: "",
   bridgeStepText: "",
   carolWin: null,
-  handledEvents: {},
-  batchId: "",
-  notOrderedModalShownForBatch: ""
+  handledEvents: {}
 };
 
 function $(id) { return document.getElementById(id); }
@@ -1059,13 +886,7 @@ function replaceBatchItems(newItems) {
   state.items = [];
   state.bySid = {};
   state.handledEvents = {};
-  state.batchId = "batch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-  state.notOrderedModalShownForBatch = "";
-  closeNotOrderedModal();
-  if (!Array.isArray(newItems)) {
-    renderNotOrderedWarningUi(false);
-    return;
-  }
+  if (!Array.isArray(newItems)) return;
   for (var i = 0; i < newItems.length; i++) {
     var it = newItems[i];
     if (!it || !it.stockId) continue;
@@ -1079,99 +900,10 @@ function replaceBatchItems(newItems) {
       row: it.row || 0,
       inSheet: !!it.inSheet,
       status: "pending",
-      stepText: "In Warteschlange",
-      notOrderedParts: []
+      stepText: "In Warteschlange"
     };
     state.bySid[sid] = entry;
     state.items.push(entry);
-  }
-  renderNotOrderedWarningUi(false);
-}
-
-function getNotOrderedItems() {
-  return state.items.filter(function(it) {
-    return it && it.status === "not_ordered";
-  });
-}
-
-function buildNotOrderedItemsHtml(list) {
-  return list.map(function(it) {
-    var parts = Array.isArray(it.notOrderedParts) && it.notOrderedParts.length
-      ? it.notOrderedParts.map(function(p) { return "• " + esc(p); }).join("<br>")
-      : "• Status „Not ordered“ unter Spare Parts in Carol";
-    var rowTag = (it.rows && it.rows.length) ? ("Zeile " + it.rows.join(", ")) : (it.row ? ("Zeile " + it.row) : "");
-    return '<div class="no-warn-item">'
-      + '<div class="no-warn-item-top">'
-      + '<span class="no-warn-sid">' + esc(it.stockId) + '</span>'
-      + '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
-      + (it.dateStr ? '<span class="q-date-tag">📅 ' + esc(it.dateStr) + '</span>' : '')
-      + (rowTag ? '<span class="q-row-tag">' + esc(rowTag) + '</span>' : '')
-      + '<a class="no-warn-link" href="' + esc(it.carolUrl || '') + '" target="_blank" rel="noopener">↗ Carol</a>'
-      + '</div>'
-      + '</div>'
-      + '<div class="no-warn-parts">' + parts + '</div>'
-      + '</div>';
-  }).join("");
-}
-
-function renderNotOrderedWarningUi(openModal) {
-  var list = getNotOrderedItems();
-  var banner = $("notOrderedBanner");
-  var bannerTitle = $("notOrderedBannerTitle");
-  var bannerList = $("notOrderedBannerList");
-  var modal = $("notOrderedModal");
-  var modalTitle = $("notOrderedModalTitle");
-  var modalList = $("notOrderedModalList");
-
-  if (!list.length) {
-    if (banner) banner.classList.remove("active");
-    if (bannerList) bannerList.innerHTML = "";
-    if (modal) modal.classList.remove("open");
-    if (modalList) modalList.innerHTML = "";
-    return;
-  }
-
-  var html = buildNotOrderedItemsHtml(list);
-  if (bannerTitle) {
-    bannerTitle.textContent = "⛔ AUSGABE GESTOPPT — " + list.length + (list.length === 1 ? " STOCK-ID" : " STOCK-IDS") + " MIT NICHT BESTELLTEN TEILEN";
-  }
-  if (bannerList) bannerList.innerHTML = html;
-  if (banner) banner.classList.add("active");
-
-  if (modalTitle) {
-    modalTitle.textContent = "⛔ Ausgabe gestoppt: " + list.length + (list.length === 1 ? " Stock-ID hat" : " Stock-IDs haben") + " nicht bestellte Teile!";
-  }
-  if (modalList) modalList.innerHTML = html;
-  if (openModal && modal) {
-    modal.classList.add("open");
-  }
-}
-
-function closeNotOrderedModal() {
-  var modal = $("notOrderedModal");
-  if (modal) modal.classList.remove("open");
-}
-
-function copyNotOrderedStockIds(btn) {
-  var list = getNotOrderedItems();
-  if (!list.length) return;
-  var txt = list.map(function(it) { return it.stockId; }).join("\n");
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(txt);
-    } else {
-      var ta = document.createElement("textarea");
-      ta.value = txt;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
-  } catch (e) {}
-  if (btn) {
-    var orig = btn.textContent;
-    btn.textContent = "✓ Kopiert (" + list.length + ")";
-    setTimeout(function() { btn.textContent = orig; }, 1800);
   }
 }
 
@@ -1203,7 +935,7 @@ function dispatchJobsToBridge() {
     updateQueueRowDom(firstSid);
   }
 
-  sendToBridge("enqueue_jobs", { batchId: state.batchId, jobs: jobs });
+  sendToBridge("enqueue_jobs", { jobs: jobs });
 
   var bridgeOnline = (Date.now() - state.bridgeAliveAt) < 15000 || isCarolWindowOpen();
   if (!bridgeOnline) {
@@ -1217,26 +949,24 @@ function dispatchJobsToBridge() {
 
   setTimeout(function() {
     var j1 = getPendingJobsList();
-    if (j1.length) sendToBridge("enqueue_jobs", { batchId: state.batchId, jobs: j1 });
+    if (j1.length) sendToBridge("enqueue_jobs", { jobs: j1 });
   }, 800);
   setTimeout(function() {
     var j2 = getPendingJobsList();
-    if (j2.length) sendToBridge("enqueue_jobs", { batchId: state.batchId, jobs: j2 });
+    if (j2.length) sendToBridge("enqueue_jobs", { jobs: j2 });
   }, 2000);
 
-  setBanner("🚀 " + jobs.length + " Stock-ID(s) aktiv — Carol prüft Spare Parts & stellt auf Herausgegeben…", "work");
+  setBanner("🚀 " + jobs.length + " Stock-ID(s) aktiv — Carol stellt Spare Parts im Schnellmodus auf Herausgegeben…", "work");
 }
 
-function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows, notOrderedParts) {
+function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows) {
   var item = state.bySid[stockId];
   var rows = (Array.isArray(eventRows) && eventRows.length) ? eventRows : (item && item.rows ? item.rows : []);
   var targetDate = eventDateStr || (item && item.dateStr) || "";
   var isAlreadyHandedOut = String(detailMsg || "").toLowerCase().indexOf("bereits") !== -1;
   var isKeep = status === "keep" || status === "skip";
-  var isNotOrdered = status === "not_ordered";
   if (item) {
-    item.status = status === "ok" ? "done" : (isKeep ? "kept" : (isNotOrdered ? "not_ordered" : "error"));
-    item.notOrderedParts = isNotOrdered && Array.isArray(notOrderedParts) ? notOrderedParts : [];
+    item.status = status === "ok" ? "done" : (isKeep ? "kept" : "error");
     var rowHint = rows.length ? ("Zeile " + rows.join(", ")) : (item.row ? ("Zeile " + item.row) : "Tagesliste");
     if (status === "ok") {
       item.stepText = isAlreadyHandedOut
@@ -1244,14 +974,11 @@ function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows,
         : ("✓ Herausgegeben · Spalte F grün (" + rowHint + ")");
     } else if (isKeep) {
       item.stepText = detailMsg || "Farbe in Spalte F bleibt unverändert";
-    } else if (isNotOrdered) {
-      item.stepText = "Ausgabe gestoppt — Teile NICHT bestellt!";
     } else {
       item.stepText = "✗ " + (detailMsg || "Fehler — bestehende grüne Markierung bleibt");
     }
     updateQueueRowDom(stockId);
   }
-  renderNotOrderedWarningUi(false);
   updateQueueCounters();
   checkAllFinishedBanner();
 
@@ -1275,26 +1002,16 @@ function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows,
 }
 
 function checkAllFinishedBanner() {
-  var open = 0, done = 0, err = 0, kept = 0, notOrdered = 0;
-  var notOrderedSids = [];
+  var open = 0, done = 0, err = 0, kept = 0;
   for (var i = 0; i < state.items.length; i++) {
     var st = state.items[i].status;
     if (st === "done") done++;
     else if (st === "kept") kept++;
-    else if (st === "not_ordered") {
-      notOrdered++;
-      notOrderedSids.push(state.items[i].stockId);
-    } else if (st === "error") err++;
+    else if (st === "error") err++;
     else open++;
   }
   if (open === 0 && state.items.length > 0) {
-    if (notOrdered > 0) {
-      setBanner("⛔ STOPP: " + notOrdered + " Stock-ID(s) NICHT herausgegeben (Teile in Carol NICHT bestellt): " + notOrderedSids.join(", ") + " · " + done + " grün markiert.", "err");
-      if (state.notOrderedModalShownForBatch !== state.batchId) {
-        state.notOrderedModalShownForBatch = state.batchId;
-        renderNotOrderedWarningUi(true);
-      }
-    } else if (err === 0 && kept === 0) {
+    if (err === 0 && kept === 0) {
       setBanner("✅ Alle " + done + " Stock-ID(s) in Carol auf Herausgegeben gestellt und in Spalte F grün markiert!", "ok");
     } else if (err === 0) {
       setBanner("✅ " + done + " grün markiert, " + kept + " unverändert gelassen (grüne Zellen bleiben grün).", "ok");
@@ -1314,9 +1031,6 @@ function formatItemStateLabel(it) {
   if (it.status === "kept") {
     return "• " + (it.stepText || "Farbe unverändert");
   }
-  if (it.status === "not_ordered") {
-    return "⛔ " + (it.stepText || "NICHT BESTELLT — Ausgabe gestoppt!");
-  }
   if (it.status === "error") {
     return "❌ " + (it.stepText || "Fehler · Spalte F nicht grün");
   }
@@ -1324,23 +1038,17 @@ function formatItemStateLabel(it) {
 }
 
 function updateQueueCounters() {
-  var open = 0, done = 0, err = 0, notOrdered = 0;
+  var open = 0, done = 0, err = 0;
   for (var i = 0; i < state.items.length; i++) {
     var s = state.items[i].status;
     if (s === "done") done++;
-    else if (s === "not_ordered") notOrdered++;
     else if (s === "error") err++;
     else if (s !== "kept") open++;
   }
   $("statOpen").textContent = open + " offen";
   $("statDone").textContent = done + " grün (Herausgegeben)";
   $("statErr").textContent = err + " Fehler";
-  var noBadge = $("statNotOrdered");
-  if (noBadge) {
-    noBadge.textContent = notOrdered + " nicht bestellt";
-    noBadge.style.display = notOrdered > 0 ? "inline-flex" : "none";
-  }
-  $("btnRetryErrors").style.display = (err > 0 || notOrdered > 0) ? "inline-flex" : "none";
+  $("btnRetryErrors").style.display = err > 0 ? "inline-flex" : "none";
   $("btnStopBatch").style.display = open > 0 ? "inline-flex" : "none";
 }
 
@@ -1355,7 +1063,6 @@ function updateQueueRowDom(sid) {
   var wantCls = "q-row";
   if (it.status === "running") wantCls += " running";
   else if (it.status === "done" || it.status === "kept") wantCls += " done";
-  else if (it.status === "not_ordered") wantCls += " not-ordered";
   else if (it.status === "error") wantCls += " error";
   if (rowEl.className !== wantCls) rowEl.className = wantCls;
 
@@ -1367,21 +1074,7 @@ function updateQueueRowDom(sid) {
 
   var retryWrap = document.getElementById("q-retry-" + sid);
   if (retryWrap) {
-    retryWrap.style.display = (it.status === "error" || it.status === "not_ordered") ? "inline-flex" : "none";
-  }
-
-  var partsEl = document.getElementById("q-no-parts-" + sid);
-  if (it.status === "not_ordered" && it.notOrderedParts && it.notOrderedParts.length) {
-    var htmlParts = "Nicht bestellt: " + it.notOrderedParts.map(function(p) { return esc(p); }).join(" · ");
-    if (!partsEl) {
-      partsEl = document.createElement("div");
-      partsEl.id = "q-no-parts-" + sid;
-      partsEl.className = "q-not-ordered-parts";
-      rowEl.appendChild(partsEl);
-    }
-    partsEl.innerHTML = htmlParts;
-  } else if (partsEl) {
-    partsEl.remove();
+    retryWrap.style.display = it.status === "error" ? "inline-flex" : "none";
   }
   updateQueueCounters();
 }
@@ -1399,7 +1092,6 @@ function renderQueueFull() {
     var rowCls = "q-row";
     if (it.status === "running") rowCls += " running";
     else if (it.status === "done" || it.status === "kept") rowCls += " done";
-    else if (it.status === "not_ordered") rowCls += " not-ordered";
     else if (it.status === "error") rowCls += " error";
 
     var rowLabel = (it.rows && it.rows.length)
@@ -1407,10 +1099,7 @@ function renderQueueFull() {
       : (it.row ? ("Zeile " + it.row) : "Nicht in Tagesliste");
 
     var stateLabel = formatItemStateLabel(it);
-    var retryDisp = (it.status === "error" || it.status === "not_ordered") ? "inline-flex" : "none";
-    var noPartsHtml = (it.status === "not_ordered" && it.notOrderedParts && it.notOrderedParts.length)
-      ? '<div class="q-not-ordered-parts" id="q-no-parts-' + esc(it.stockId) + '">Nicht bestellt: ' + it.notOrderedParts.map(function(p) { return esc(p); }).join(' · ') + '</div>'
-      : '';
+    var retryDisp = it.status === "error" ? "inline-flex" : "none";
 
     return '<div class="' + rowCls + '" id="q-row-' + esc(it.stockId) + '">'
       + '<div class="q-left">'
@@ -1424,7 +1113,6 @@ function renderQueueFull() {
       + '<span class="q-state" id="q-state-' + esc(it.stockId) + '">' + esc(stateLabel) + '</span>'
       + '<button type="button" class="btn" id="q-retry-' + esc(it.stockId) + '" style="display:' + retryDisp + ';" onclick="retrySingleStock(\'' + esc(it.stockId) + '\')">↻ Erneut</button>'
       + '</div>'
-      + noPartsHtml
       + '</div>';
   }).join("");
 }
@@ -1434,10 +1122,7 @@ window.retrySingleStock = function(sid) {
   if (!it) return;
   it.status = "pending";
   it.stepText = "In Warteschlange";
-  it.notOrderedParts = [];
-  state.notOrderedModalShownForBatch = "";
   updateQueueRowDom(sid);
-  renderNotOrderedWarningUi(false);
   dispatchJobsToBridge();
 };
 
@@ -1470,7 +1155,7 @@ window.addEventListener("message", function(ev) {
       var waitingJobs = getPendingJobsList();
       if (waitingJobs.length > 0 && (Date.now() - (state.lastDispatchAt || 0)) > 2500) {
         state.lastDispatchAt = Date.now();
-        sendToBridge("enqueue_jobs", { batchId: state.batchId, jobs: waitingJobs });
+        sendToBridge("enqueue_jobs", { jobs: waitingJobs });
       }
     }
     updateBridgePill();
@@ -1484,7 +1169,7 @@ window.addEventListener("message", function(ev) {
 
     if (d.busy && d.currentSid && state.bySid[d.currentSid]) {
       var cur = state.bySid[d.currentSid];
-      if (cur.status !== "done" && cur.status !== "error" && cur.status !== "not_ordered") {
+      if (cur.status !== "done" && cur.status !== "error") {
         cur.status = "running";
         if (d.stepText && d.stepText.indexOf("Warte auf Stock-IDs") === -1) {
           cur.stepText = d.stepText;
@@ -1500,7 +1185,7 @@ window.addEventListener("message", function(ev) {
     var evKey = String(d.eventId || (d.stockId + "_" + d.status));
     if (state.handledEvents[evKey]) return;
     state.handledEvents[evKey] = true;
-    markSheetRowResult(d.stockId, d.status || "ok", d.message || "", d.dateStr || "", d.rows || [], d.notOrderedParts || []);
+    markSheetRowResult(d.stockId, d.status || "ok", d.message || "", d.dateStr || "", d.rows || []);
   }
 });
 
@@ -1590,40 +1275,16 @@ $("btnLoadSheet").addEventListener("click", function() {
 $("btnRetryErrors").addEventListener("click", function() {
   var retried = 0;
   for (var i = 0; i < state.items.length; i++) {
-    if (state.items[i].status === "error" || state.items[i].status === "not_ordered") {
+    if (state.items[i].status === "error") {
       state.items[i].status = "pending";
       state.items[i].stepText = "In Warteschlange";
-      state.items[i].notOrderedParts = [];
       retried++;
     }
   }
   if (retried > 0) {
-    state.batchId = "batch_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
-    state.notOrderedModalShownForBatch = "";
-    renderNotOrderedWarningUi(false);
     renderQueueFull();
     dispatchJobsToBridge();
   }
-});
-
-$("btnCopyNotOrderedBanner").addEventListener("click", function() {
-  copyNotOrderedStockIds(this);
-});
-
-$("btnCopyNotOrderedModal").addEventListener("click", function() {
-  copyNotOrderedStockIds(this);
-});
-
-$("btnOpenNotOrderedModal").addEventListener("click", function() {
-  renderNotOrderedWarningUi(true);
-});
-
-$("btnCloseNotOrderedModal").addEventListener("click", function() {
-  closeNotOrderedModal();
-});
-
-document.addEventListener("keydown", function(e) {
-  if (e.key === "Escape") closeNotOrderedModal();
 });
 
 $("btnStopBatch").addEventListener("click", function() {
@@ -1700,7 +1361,7 @@ setInterval(function() {
   var waitingJobs = getPendingJobsList();
   if (waitingJobs.length > 0 && !state.bridgeBusy && (Date.now() - (state.lastDispatchAt || 0)) > 3500) {
     state.lastDispatchAt = Date.now();
-    sendToBridge("enqueue_jobs", { batchId: state.batchId, jobs: waitingJobs });
+    sendToBridge("enqueue_jobs", { jobs: waitingJobs });
   }
   updateBridgePill();
 }, 1500);
