@@ -192,6 +192,7 @@ function rtpApplyAlfahState_(sheet, rowNumber, stateKey, infoOpt, keepMail) {
     sheet.getRange(rowNumber, 2).setFontWeight("bold");
     sheet.getRange(rowNumber, 3).setFontWeight("bold").setFontColor(RTP_ALFAH_BLUE);
     rtpPutAlfahChecks_(sheet, rowNumber);
+    rtpRefreshAlfahChaseCell_(sheet, rowNumber);
     return;
   }
   var curInfo = String(sheet.getRange(rowNumber, 12).getDisplayValue() || "").trim();
@@ -210,6 +211,37 @@ function rtpApplyAlfahState_(sheet, rowNumber, stateKey, infoOpt, keepMail) {
   sheet.getRange(rowNumber, 3).setFontWeight("bold");
   sheet.getRange(rowNumber, 11).setFontWeight("bold");
   rtpPutAlfahChecks_(sheet, rowNumber);
+  rtpRefreshAlfahChaseCell_(sheet, rowNumber);
+}
+
+function rtpRefreshAlfahChaseCell_(sheet, rowNumber) {
+  var alfahCfg = rtpTabConfig_("alfah");
+  if (!alfahCfg) return "";
+  if (sheet.getSheetId() !== alfahCfg.gid && sheet.getName() !== alfahCfg.sheet) return "";
+  rtpEnsureAlfahCols_(sheet);
+  var vals = sheet.getRange(rowNumber, 1, 1, RTP_ALFAH_COLS).getValues()[0];
+  var disp = sheet.getRange(rowNumber, 1, 1, RTP_ALFAH_COLS).getDisplayValues()[0];
+  var bg = String(sheet.getRange(rowNumber, 1).getBackground() || "").trim().toLowerCase();
+  var st = String(disp[10] || "").trim();
+  var tone = "";
+  if (st !== "ABGELEHNT" && st !== "STORNO" && st !== "VORBEREITET" && !(rtpIsRueckText_(st) && bg !== RTP_ALFAH_ORANGE)) {
+    var mailMs = rtpStampMs_(disp[16]);
+    var askMs = rtpStampMs_(disp[17]);
+    var baseMs = mailMs || rtpToMs_(vals[7], disp[8]);
+    var limit = RTP_CHASE_DAYS * 864e5;
+    var now = Date.now();
+    if (askMs && askMs >= baseMs) tone = now - askMs >= limit ? "red" : "orange";
+    else if (baseMs && now - baseMs >= limit) tone = "red";
+  }
+  var cell = sheet.getRange(rowNumber, 17);
+  if (tone === "red") {
+    cell.setBackground(RTP_ALFAH_RED).setFontColor("#ffffff").setFontWeight("bold");
+  } else if (tone === "orange") {
+    cell.setBackground(RTP_ALFAH_ORANGE).setFontColor("#ffffff").setFontWeight("bold");
+  } else {
+    cell.setBackground("#ffffff").setFontColor("#1f2933").setFontWeight("normal");
+  }
+  return tone;
 }
 
 function rtpRowBlank_(sheet, rowNumber, width) {
@@ -638,10 +670,46 @@ function rtpQuickSetGreen(row, ident) {
     if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
     var targetRow = rtpLocateRow_(sh, cfg, row, ident);
     var curInfo = String(sh.getRange(targetRow, 12).getDisplayValue() || "").trim();
-    var nextInfo = (!curInfo || /veranlasst|eingeleitet/i.test(curInfo)) ? "Alfah System" : curInfo;
+    var nextInfo = (!curInfo || /veranlasst|eingeleitet|neue antwort lesen|r[üu]ckfrage beantworten/i.test(curInfo)) ? "Alfah System" : curInfo;
     rtpApplyAlfahState_(sh, targetRow, "bereit", nextInfo, true);
     var movedTo = rtpAutoMoveSingleAlfahRow_(ss, sh, targetRow);
     return { row: targetRow, movedTo: movedTo };
+  });
+}
+
+function rtpQuickSetState(row, ident, stateKey, infoOpt) {
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_("alfah");
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    var curInfo = String(sh.getRange(targetRow, 12).getDisplayValue() || "").trim();
+    var nextInfo = infoOpt != null ? infoOpt : curInfo;
+    if (infoOpt == null && /neue antwort lesen|r[üu]ckfrage beantworten/i.test(curInfo)) {
+      var spec = rtpStatePaintSpec_(stateKey);
+      nextInfo = spec ? spec.defaultInfo : "";
+    }
+    rtpApplyAlfahState_(sh, targetRow, stateKey, nextInfo, true);
+    var movedTo = rtpAutoMoveSingleAlfahRow_(ss, sh, targetRow);
+    return { row: targetRow, state: stateKey, movedTo: movedTo };
+  });
+}
+
+function rtpMarkNachfrage(row, ident) {
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_("alfah");
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    rtpEnsureAlfahCols_(sh);
+    var stamp = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM.yyyy HH:mm");
+    var cell = sh.getRange(targetRow, 18);
+    cell.setNumberFormat("@");
+    cell.setValue(stamp);
+    var tone = rtpRefreshAlfahChaseCell_(sh, targetRow);
+    return { row: targetRow, ask: stamp, chase: tone };
   });
 }
 

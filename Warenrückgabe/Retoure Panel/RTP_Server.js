@@ -310,6 +310,7 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
       mailAt: mailAt,
       mailAtMs: rtpStampMs_(mailAt),
       ask: ask,
+      askMs: rtpStampMs_(ask),
       mailText: mailText,
       chase: cfg.key === "alfah" ? chase : "",
       datumMs: ms,

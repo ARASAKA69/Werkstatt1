@@ -3,6 +3,9 @@
   var S = {
     data: null,
     view: "overview",
+    qLane: "",
+    qQuery: "",
+    qSub: "",
     filters: {},
     sorts: {},
     drawer: null,
@@ -32,6 +35,7 @@
     { v: "", l: "Alle Status" },
     { v: "chase", l: "Nachhaken (rot, ≥ 7 Tage)" },
     { v: "asked", l: "Nachfrage gesendet (orange)" },
+    { v: "reply", l: "Rückfrage & Antwort prüfen" },
     { v: "rueckfrage", l: "Rückfrage von Alfah" },
     { v: "antwort", l: "Antwort prüfen" },
     { v: "pruefung", l: "In Prüfung" },
@@ -200,10 +204,11 @@
     });
     return h + "</select>";
   }
-  function linksHtml(r) {
+  function linksHtml(r, withAsk) {
     var h = "";
     if (r.mailUrl) h += "<a class=\"ext-pill mail\" href=\"" + esc(r.mailUrl) + "\" target=\"_blank\" rel=\"noopener\">Mail</a>";
     if (r.searchUrl) h += "<a class=\"ext-pill\" href=\"" + esc(r.searchUrl) + "\" target=\"_blank\" rel=\"noopener\">Suche</a>";
+    if (withAsk && r.kind === "alfah") h += "<button type=\"button\" class=\"ext-pill ask\" data-copy-ask=\"" + esc(r.uid) + "\" title=\"Nachfrage-Text kopieren\">Text</button>";
     return h ? "<span class=\"ext-links\">" + h + "</span>" : "";
   }
 
@@ -213,6 +218,14 @@
   };
   function thBadge(label, key, arrow) {
     return "<span class=\"th-badge h-" + (TH_TONES[key] || "gray") + "\">" + esc(label) + (arrow ? "<i>" + arrow + "</i>" : "") + "</span>";
+  }
+
+  function infoMailHtml(r) {
+    if (!r.info && !r.mailText) return "";
+    var h = "<div class=\"info-cell\">";
+    if (r.info) h += "<div class=\"info-main\">" + esc(r.info) + "</div>";
+    if (r.mailText) h += "<div class=\"mail-prev\" title=\"" + esc(r.mailText) + "\">" + esc(r.mailText) + "</div>";
+    return h + "</div>";
   }
 
   function colsFor(kind, withTab, tabKey) {
@@ -230,8 +243,8 @@
     c.push({ k: "who", l: "Wer", p: 3, html: function (r) { return esc(r.who); } });
     if (kind === "alfah") {
       c.push({ k: "state", l: "Status", html: statePill, sort: function (r) { return r.state; } });
-      c.push({ k: "info", l: "Info", p: 2, cls: "wrap", html: function (r) { return esc(r.info); } });
-      c.push({ k: "links", l: "Mail", p: 2, nosort: true, html: linksHtml });
+      c.push({ k: "info", l: "Info / Mail", p: 2, cls: "wrap", html: infoMailHtml });
+      c.push({ k: "links", l: "Mail", p: 2, nosort: true, html: function (r) { return linksHtml(r, true); } });
       c.push({ k: "mailAt", l: "Letzte Mail", p: 2, cls: "nowrap", html: mailAtHtml, sort: function (r) { return r.mailAtMs || 0; } });
     } else {
       c.push({ k: "info", l: "Info", p: 2, cls: "wrap", html: function (r) { return esc(r.info); } });
@@ -306,7 +319,7 @@
   }
 
   function hay(r) {
-    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.status, r.palette, stateLabel(r)].join(" ")) + " " + compact(r.article);
+    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.mailText, r.status, r.palette, stateLabel(r)].join(" ")) + " " + compact(r.article);
   }
 
   function tabFilter(key) {
@@ -329,6 +342,7 @@
         } else {
           if (f.state === "chase") { if (r.chase !== "red") return false; }
           else if (f.state === "asked") { if (r.chase !== "orange") return false; }
+          else if (f.state === "reply") { if (!isClarifyOpen(r)) return false; }
           else if (f.state === "todoPack") { if (!(r.state === "bereit" && !r.vorbereitet)) return false; }
           else if (f.state === "todoShip") { if (!(r.vorbereitet && !r.geliefert)) return false; }
           else if (f.state && r.state !== f.state) return false;
@@ -472,13 +486,51 @@
   }
 
   var SPARK_SVG = "<svg class=\"nav-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3c.9 4.6 2.5 6.2 7.1 7.1-4.6.9-6.2 2.5-7.1 7.1-.9-4.6-2.5-6.2-7.1-7.1 4.6-.9 6.2-2.5 7.1-7.1Z\"/><path d=\"M19 15c.4 1.8 1 2.4 2.8 2.8-1.8.4-2.4 1-2.8 2.8-.4-1.8-1-2.4-2.8-2.8 1.8-.4 2.4-1 2.8-2.8Z\"/></svg>";
+  var QUEUE_SVG = "<svg class=\"nav-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2\"/><rect x=\"9\" y=\"3\" width=\"6\" height=\"4\" rx=\"1\"/><path d=\"M9 12l2 2 4-4\"/><path d=\"M9 17h6\"/></svg>";
   var LENS_SVG = "<svg class=\"nav-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l4.5 4.5\"/></svg>";
 
-  function navItem(v, label, count, short, dotKey, ready, ico) {
+  function isClarifyAnswered(r) {
+    if (r.askMs) return !r.mailAtMs || r.askMs >= r.mailAtMs;
+    return r.chase === "orange";
+  }
+
+  function isClarifyOpen(r) {
+    return (r.state === "rueckfrage" || r.state === "antwort") && !isClarifyAnswered(r);
+  }
+
+  function queueBuckets() {
+    var al = S.data && S.data.tabs.alfah && !S.data.tabs.alfah.missing ? S.data.tabs.alfah.rows : [];
+    var clarify = [];
+    var clarifyDone = [];
+    var pruefung = [];
+    var pack = [];
+    var ship = [];
+    var chase = [];
+    var asked = [];
+    var seen = {};
+    var unique = 0;
+    al.forEach(function (r) {
+      var hit = false;
+      if (r.state === "rueckfrage" || r.state === "antwort") {
+        if (isClarifyAnswered(r)) clarifyDone.push(r);
+        else { clarify.push(r); hit = true; }
+      }
+      if (r.state === "pruefung") { pruefung.push(r); }
+      if (r.state === "bereit" && !r.vorbereitet) { pack.push(r); hit = true; }
+      if (r.vorbereitet && !r.geliefert) { ship.push(r); hit = true; }
+      if (r.chase === "red") { chase.push(r); hit = true; }
+      if (r.chase === "orange") { asked.push(r); }
+      if (hit && !seen[r.uid]) { seen[r.uid] = true; unique++; }
+    });
+    return { clarify: clarify, clarifyDone: clarifyDone, pruefung: pruefung, pack: pack, ship: ship, chase: chase, asked: asked, unique: unique };
+  }
+
+  function navItem(v, label, count, short, dotKey, badgeTone, ico) {
+    var cls = badgeTone === true ? " ready" : (badgeTone ? " " + badgeTone : "");
     return "<button type=\"button\" class=\"nav-item" + (S.view === v ? " active" : "") + "\" data-view=\"" + esc(v) + "\" title=\"" + esc(label + (count ? " · " + count : "")) + "\">" +
       (ico || (dotKey ? "<span class=\"nav-dot dot-" + esc(dotKey) + "\"></span>" : "")) +
       "<span class=\"nav-short\">" + esc(short) + "</span><span class=\"nav-label\">" + esc(label) + "</span>" +
-      (count !== "" && count != null ? "<span class=\"nav-count" + (ready ? " ready" : "") + "\">" + esc(count) + "</span>" : "") + "</button>";
+      (count !== "" && count != null ? "<span class=\"nav-count" + cls + "\">" + esc(count) + "</span>" : "") + "</button>";
   }
 
   function renderNav() {
@@ -486,8 +538,11 @@
     var tabs = d.tabs;
     var total = 0;
     d.tabOrder.forEach(function (k) { total += tabs[k] ? tabs[k].rows.length : 0; });
+    var qb = queueBuckets();
+    var qTone = (qb.clarify.length + qb.chase.length) > 0 ? "warn" : (qb.unique > 0 ? "ready" : "");
     var h = "<div class=\"nav-group\">Panel</div>";
     h += navItem("overview", "Übersicht", "", "ÜB", "", false, SPARK_SVG);
+    h += navItem("queue", "Arbeitskorb", qb.unique ? String(qb.unique) : "0", "AK", "", qTone, QUEUE_SVG);
     h += navItem("all", "Alle durchsuchen", String(total), "SU", "", false, LENS_SVG);
     h += "<div class=\"nav-group\">Alfah</div>";
     ["alfah", "geliefert", "abgelehnt"].forEach(function (k) {
@@ -531,6 +586,7 @@
   function render() {
     if (!S.data) return;
     if (S.view === "overview") return renderOverview();
+    if (S.view === "queue") return renderQueue();
     if (S.view === "all") return renderAll();
     if (S.view.indexOf("tab:") === 0) return renderTab(S.view.slice(4));
     go("overview");
@@ -544,6 +600,13 @@
   function jump(action) {
     var p = String(action || "").split(":");
     var key = p[0];
+    if (key === "queue") {
+      S.qLane = p[1] || "clarify";
+      S.qQuery = "";
+      S.qSub = p[2] || "";
+      go("queue");
+      return;
+    }
     if (!S.data.tabs[key]) return;
     var f = tabFilter(key);
     f.q = "";
@@ -577,20 +640,21 @@
     var ship = al.filter(function (r) { return r.vorbereitet && !r.geliefert; });
     var chase = al.filter(function (r) { return r.chase === "red"; });
     var asked = al.filter(function (r) { return r.chase === "orange"; });
-    var reply = (cnt.rueckfrage || 0) + (cnt.antwort || 0);
+    var reply = al.filter(isClarifyOpen).length;
     var gel = d.tabs.geliefert ? d.tabs.geliefert.rows.length : 0;
     var abg = d.tabs.abgelehnt ? d.tabs.abgelehnt.rows.length : 0;
 
     var h = "<div class=\"grid kpis\">";
     h += kpi("Alfah aktiv", al.length, "Teile im Tab Alfah", "alfah:", "blue");
     h += kpi("Ohne Antwort", cnt.offen || 0, old.length + " davon ≥ 14 Tage", "alfah:offen", old.length ? "violet" : "");
-    h += kpi("Nachhaken", chase.length, "≥ 7 Tage seit letzter Mail / Nachfrage", "alfah:chase", chase.length ? "red" : "");
-    h += kpi("Nachfrage gesendet", asked.length, "warten auf Alfah", "alfah:asked", asked.length ? "orange" : "");
-    h += kpi("Rückfrage / Antwort", reply, "Alfah wartet auf uns", "alfah:rueckfrage", reply ? "violet" : "");
+    h += kpi("Nachhaken", chase.length, "≥ 7 Tage seit letzter Mail / Nachfrage", "queue:chase", chase.length ? "red" : "");
+    h += kpi("Nachfrage gesendet", asked.length, "warten auf Alfah", "queue:chase:asked", asked.length ? "orange" : "");
+    h += kpi("Rückfrage / Antwort", reply, "Alfah wartet auf uns", "queue:clarify", reply ? "violet" : "");
+    h += kpi("In Prüfung", cnt.pruefung || 0, "gegenprüfen / beim Lieferanten", "queue:pruefung", cnt.pruefung ? "cyan" : "");
     h += kpi("Veranlasst", cnt.veranlasst || 0, "Retoure eingeleitet, kein Label", "alfah:veranlasst", "orange");
     h += kpi("Rücksendung bereit", cnt.bereit || 0, "grün · Label / Abholung da", "alfah:bereit", "green");
-    h += kpi("Zum Packen", pack.length, "grün, noch nicht vorbereitet", "alfah:todoPack", pack.length ? "green" : "");
-    h += kpi("Wartet auf Abholung", ship.length, "vorbereitet, nicht geliefert", "alfah:todoShip", ship.length ? "cyan" : "");
+    h += kpi("Zum Packen", pack.length, "grün, noch nicht vorbereitet", "queue:pack", pack.length ? "green" : "");
+    h += kpi("Wartet auf Abholung", ship.length, "vorbereitet, nicht geliefert", "queue:ship", ship.length ? "cyan" : "");
     h += kpi("Alfah Geliefert", gel, "Archiv", "geliefert:", "");
     h += kpi("Alfah Abgelehnt", abg, "Archiv (inkl. Storno)", "abgelehnt:", abg ? "red" : "");
     ["wm", "aag", "sta"].forEach(function (k) {
@@ -621,7 +685,7 @@
     h += "<div class=\"card\"><h3>Lieferanten-Retouren</h3>" + bars(supTabs) + "</div>";
 
     var cols = colsFor("alfah", false);
-    h += "<div class=\"card\" style=\"grid-column:1/-1\"><h3>Zum Packen · grün, noch nicht vorbereitet <a href=\"#\" class=\"small\" data-jump=\"alfah:todoPack\">alle anzeigen</a></h3>";
+    h += "<div class=\"card\" style=\"grid-column:1/-1\"><h3>Zum Packen · grün, noch nicht vorbereitet <a href=\"#\" class=\"small\" data-jump=\"queue:pack\">im Arbeitskorb öffnen</a></h3>";
     h += pack.length ? tableHtml(sortRows(pack, cols, { k: "datumMs", d: 1 }), cols, null) : "<div class=\"muted\">Nichts zu packen.</div>";
     h += "</div>";
     var oldest = waiting.slice().sort(function (a, b) { return (b.daysOpen || 0) - (a.daysOpen || 0); }).slice(0, 12);
@@ -639,6 +703,328 @@
       js[j].onclick = function (e) { e.preventDefault(); jump(this.getAttribute("data-jump")); };
     }
     bindTable($("view"), { k: "", d: 1 }, renderOverview);
+  }
+
+  function shipKind(r) {
+    var inf = norm(r.info);
+    if (inf.indexOf("selbstversand") >= 0) return "self";
+    if (/dhl|dpd|ups|gls|abhol/.test(inf)) return "pickup";
+    if (inf.indexOf("alfah system") >= 0) return "system";
+    return "other";
+  }
+
+  function chaseTemplate(r) {
+    var parts = [];
+    if (r.article) parts.push("Teilenummer " + r.article);
+    if (r.name) parts.push(r.name);
+    var ref = (r.rNumber || r.stockId || "Retoure") + (parts.length ? " (" + parts.join(", ") + ")" : "");
+    return "Hallo Alfah-Team,\n\nwir möchten kurz nach dem aktuellen Stand der Retoure " + ref + " fragen.\n\nVielen Dank und freundliche Grüße";
+  }
+
+  function removeRowLocal(r) {
+    var t = S.data && S.data.tabs[r.tab];
+    if (!t || !t.rows) return;
+    t.rows = t.rows.filter(function (x) { return x.uid !== r.uid; });
+    delete S.idx[r.uid];
+  }
+
+  function queueCardHtml(r, lane) {
+    var relCount = relatedRows(r).length;
+    var cls = ["q-card", "st-" + r.state];
+    if (lane === "chase" && r.chase === "red") cls.push("chase-red");
+    if (lane === "chase" && r.chase === "orange") cls.push("chase-orange");
+    var h = "<article class=\"" + cls.join(" ") + "\" data-qu=\"" + esc(r.uid) + "\">";
+    h += "<div class=\"q-card-head\"><div class=\"q-card-ids\">";
+    h += stockBadge(r.stockId) + rBadge(r.rNumber) + partBadge(r.article);
+    if (relCount) h += "<button type=\"button\" class=\"q-sib\" data-qact=\"open\" data-u=\"" + esc(r.uid) + "\">+" + relCount + (relCount === 1 ? " weiteres Teil" : " weitere Teile") + "</button>";
+    h += "</div><div class=\"q-card-right\">";
+    h += statePill(r);
+    if (r.mailAt) h += mailAtHtml(r);
+    if (r.daysOpen != null) h += "<span class=\"pill t-none\">" + r.daysOpen + " Tage</span>";
+    h += "</div></div>";
+
+    h += "<div class=\"q-card-main\">";
+    h += "<div class=\"q-card-title\">" + esc(r.name || "Ohne Bezeichnung") + "</div>";
+    var meta = [];
+    if (r.supplier) meta.push("<span>Lieferant: <b>" + esc(r.supplier) + "</b></span>");
+    if (r.brand) meta.push("<span>Hersteller: <b>" + esc(r.brand) + "</b></span>");
+    if (r.orderId) meta.push("<span>Auftrag: <b>" + esc(r.orderId) + "</b></span>");
+    if (r.date) meta.push("<span>Angelegt: <b>" + esc(r.date + (r.time ? " " + r.time : "")) + "</b></span>");
+    if (r.who) meta.push("<span>Wer: <b>" + esc(r.who) + "</b></span>");
+    if (r.ask) meta.push("<span>Nachfrage: <b>" + esc(r.ask) + "</b></span>");
+    h += "<div class=\"q-card-meta\">" + meta.join("") + "</div>";
+    if (r.info) h += "<div class=\"q-info-pill\">" + esc(r.info) + "</div>";
+    if (lane === "ship" && r.state !== "bereit") h += "<div class=\"q-info-pill warn\">Noch nicht grün — wandert erst nach Grün + Geliefert ins Archiv</div>";
+    h += "</div>";
+
+    if (r.mailText || lane === "clarify" || lane === "pruefung") {
+      h += "<div class=\"q-mail\"><div class=\"q-mail-head\"><span>Letzter Mail-Text</span><span>" + esc(r.mailAt || "") + "</span></div>";
+      h += r.mailText
+        ? "<div class=\"q-mail-body\">" + esc(r.mailText) + "</div>"
+        : "<div class=\"q-mail-body empty\">Kein Mail-Text im Sheet — bitte Mail öffnen.</div>";
+      h += "</div>";
+    }
+
+    h += "<div class=\"q-card-foot\"><div class=\"q-actions\">";
+    if (lane === "clarify") {
+      if (!isClarifyAnswered(r)) h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Beantwortet ✓</button>";
+      h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
+      h += "<button type=\"button\" class=\"q-btn cyan\" data-qact=\"pruefung\" data-u=\"" + esc(r.uid) + "\">In Prüfung</button>";
+      h += "<button type=\"button\" class=\"q-btn red\" data-qact=\"abgelehnt\" data-u=\"" + esc(r.uid) + "\">Abgelehnt</button>";
+    } else if (lane === "pruefung") {
+      h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
+      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nachfrage markieren</button>";
+      h += "<button type=\"button\" class=\"q-btn red\" data-qact=\"abgelehnt\" data-u=\"" + esc(r.uid) + "\">Abgelehnt</button>";
+    } else if (lane === "pack") {
+      h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"vorb\" data-u=\"" + esc(r.uid) + "\">Vorbereitet ✓</button>";
+    } else if (lane === "ship") {
+      h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"gel\" data-u=\"" + esc(r.uid) + "\">Geliefert ✓</button>";
+      if (r.state !== "bereit") h += "<button type=\"button\" class=\"q-btn cyan\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
+      h += "<button type=\"button\" class=\"q-btn\" data-qact=\"unvorb\" data-u=\"" + esc(r.uid) + "\">Vorb. entfernen</button>";
+    } else if (lane === "chase") {
+      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nachfrage markieren</button>";
+      if (r.state !== "bereit") h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
+    }
+    h += "</div><div class=\"q-actions\">";
+    h += "<button type=\"button\" class=\"q-btn\" data-qact=\"copyAsk\" data-u=\"" + esc(r.uid) + "\">Nachfrage-Text</button>";
+    h += linksHtml(r);
+    h += "<button type=\"button\" class=\"q-btn\" data-qact=\"open\" data-u=\"" + esc(r.uid) + "\">Details</button>";
+    h += "</div></div></article>";
+    return h;
+  }
+
+  function runQueueAct(act, uid, cardEl) {
+    var r = S.idx[uid];
+    if (!r) return;
+    if (act === "open") return openEntry(r);
+    if (act === "copyAsk") {
+      if (copyText(chaseTemplate(r))) toast("Nachfrage-Text kopiert · " + rowLabel(r), "ok");
+      else toast("Kopieren nicht möglich", "err");
+      return;
+    }
+    if (act === "abgelehnt") {
+      if (!confirm(rowLabel(r) + " wirklich auf ABGELEHNT setzen? (Wandert nach Alfah Abgelehnt)")) return;
+    }
+    if (cardEl) cardEl.classList.add("busy");
+    var fail = function () { if (cardEl) cardEl.classList.remove("busy"); };
+    if (act === "vorb" || act === "unvorb" || act === "gel") {
+      var field = act === "gel" ? "geliefert" : "vorbereitet";
+      var val = act !== "unvorb";
+      call("rtpToggleCheck", [r.tab, r.row, ident(r), field, val], function (res) {
+        r[field] = val;
+        if (res.movedTo) removeRowLocal(r);
+        var msg = (field === "geliefert" ? "Geliefert" : "Vorbereitet") + (val ? " gesetzt" : " entfernt") + " · " + rowLabel(r);
+        if (res.movedTo === "geliefert") msg += " · nach Alfah Geliefert verschoben";
+        else if (res.bothCheckedNotGreen) msg += " · noch nicht grün, bleibt in Alfah";
+        toast(msg, "ok");
+        renderNav();
+        render();
+        load(false);
+      }, fail);
+      return;
+    }
+    if (act === "ask") {
+      var wasClarify = S.view === "queue" && S.qLane === "clarify";
+      call("rtpMarkNachfrage", [r.row, ident(r)], function (res) {
+        r.ask = res.ask || r.ask;
+        r.askMs = Date.now();
+        r.chase = res.chase || "orange";
+        toast((wasClarify ? "Als beantwortet markiert · " : "Nachfrage markiert · ") + rowLabel(r), "ok");
+        renderNav();
+        render();
+        load(false);
+      }, fail);
+      return;
+    }
+    if (act === "green" || act === "pruefung" || act === "abgelehnt") {
+      var targetState = act === "green" ? "bereit" : act;
+      var fn = act === "green" ? "rtpQuickSetGreen" : "rtpQuickSetState";
+      var args = act === "green" ? [r.row, ident(r)] : [r.row, ident(r), targetState, null];
+      call(fn, args, function (res) {
+        r.state = targetState;
+        if (targetState === "bereit") r.chase = "";
+        if (res.movedTo) removeRowLocal(r);
+        var lbl = (STATE_INFO[targetState] || {}).label || targetState;
+        var msg = rowLabel(r) + " → " + lbl;
+        if (res.movedTo === "geliefert") msg += " · nach Alfah Geliefert verschoben";
+        if (res.movedTo === "abgelehnt") msg += " · nach Alfah Abgelehnt verschoben";
+        toast(msg, "ok");
+        renderNav();
+        render();
+        load(false);
+      }, fail);
+    }
+  }
+
+  function renderQueue() {
+    var d = S.data;
+    var tab = d.tabs.alfah;
+    $("viewTitle").textContent = "Arbeitskorb";
+    if (!tab || tab.missing) {
+      $("viewSub").textContent = "";
+      $("view").innerHTML = "<div class=\"empty\">Tabellenblatt \"Alfah\" nicht gefunden.</div>";
+      return;
+    }
+    var qb = queueBuckets();
+    if (!S.qLane) {
+      if (qb.clarify.length) S.qLane = "clarify";
+      else if (qb.pack.length) S.qLane = "pack";
+      else if (qb.ship.length) S.qLane = "ship";
+      else if (qb.chase.length) S.qLane = "chase";
+      else if (qb.pruefung.length) S.qLane = "pruefung";
+      else S.qLane = "clarify";
+    }
+    var lane = S.qLane;
+    $("viewSub").textContent = qb.unique + " offene Aufgaben · " + qb.pruefung.length + " in Prüfung · Stand " + d.loadedAt;
+
+    var lanes = [
+      { k: "clarify", n: "Klären", sub: "Rückfrage & Antwort prüfen", c: qb.clarify.length },
+      { k: "pruefung", n: "In Prüfung", sub: "Gegenprüfen / beim Lieferanten", c: qb.pruefung.length },
+      { k: "pack", n: "Packen", sub: "Grün, noch nicht vorbereitet", c: qb.pack.length },
+      { k: "ship", n: "Abholung", sub: "Vorbereitet, nicht geliefert", c: qb.ship.length },
+      { k: "chase", n: "Nachhaken", sub: "≥ 7 Tage ohne Bewegung", c: qb.chase.length }
+    ];
+
+    var h = "<div class=\"q-tabs\">";
+    lanes.forEach(function (l) {
+      h += "<button type=\"button\" class=\"q-tab t-" + l.k + (lane === l.k ? " active" : "") + "\" data-qlane=\"" + l.k + "\">" +
+        "<div class=\"q-tab-top\"><span class=\"q-tab-name\">" + esc(l.n) + "</span><span class=\"q-tab-cnt" + (l.c ? "" : " zero") + "\">" + l.c + "</span></div>" +
+        "<div class=\"q-tab-sub\">" + esc(l.sub) + "</div></button>";
+    });
+    h += "</div>";
+
+    var base = lane === "clarify" ? (S.qSub === "done" ? qb.clarifyDone.slice() : qb.clarify.slice())
+      : lane === "pruefung" ? qb.pruefung.slice()
+      : lane === "pack" ? qb.pack.slice()
+      : lane === "ship" ? qb.ship.slice()
+      : (S.qSub === "asked" ? qb.asked.slice() : S.qSub === "all" ? qb.chase.concat(qb.asked) : qb.chase.slice());
+
+    var chips = [];
+    if (lane === "clarify") {
+      chips = [
+        { v: "", l: "Offen (" + qb.clarify.length + ")" },
+        { v: "rueckfrage", l: "Rückfrage (" + qb.clarify.filter(function (r) { return r.state === "rueckfrage"; }).length + ")" },
+        { v: "antwort", l: "Antwort prüfen (" + qb.clarify.filter(function (r) { return r.state === "antwort"; }).length + ")" }
+      ];
+      if (qb.clarifyDone.length) chips.push({ v: "done", l: "Beantwortet (" + qb.clarifyDone.length + ")" });
+    } else if (lane === "pruefung") {
+      var pRed = qb.pruefung.filter(function (r) { return r.chase === "red"; }).length;
+      var pOrg = qb.pruefung.filter(function (r) { return r.chase === "orange"; }).length;
+      var pFresh = qb.pruefung.length - pRed - pOrg;
+      chips.push({ v: "", l: "Alle (" + qb.pruefung.length + ")" });
+      if (pRed) chips.push({ v: "red", l: "Fällig · rot (" + pRed + ")" });
+      if (pOrg) chips.push({ v: "orange", l: "Nachfrage gesendet (" + pOrg + ")" });
+      if (pFresh && (pRed || pOrg)) chips.push({ v: "fresh", l: "Aktuell (" + pFresh + ")" });
+    } else if (lane === "pack" || lane === "ship") {
+      var counts = { pickup: 0, self: 0, system: 0, other: 0 };
+      base.forEach(function (r) { counts[shipKind(r)]++; });
+      chips.push({ v: "", l: "Alle (" + base.length + ")" });
+      if (counts.pickup) chips.push({ v: "pickup", l: "Abholung / DHL (" + counts.pickup + ")" });
+      if (counts.self) chips.push({ v: "self", l: "Selbstversand (" + counts.self + ")" });
+      if (counts.system) chips.push({ v: "system", l: "Alfah System (" + counts.system + ")" });
+      if (counts.other) chips.push({ v: "other", l: "Label / Sonstige (" + counts.other + ")" });
+    } else if (lane === "chase") {
+      chips = [
+        { v: "", l: "Fällig · rot (" + qb.chase.length + ")" },
+        { v: "asked", l: "Nachfrage gesendet · orange (" + qb.asked.length + ")" },
+        { v: "all", l: "Alle (" + (qb.chase.length + qb.asked.length) + ")" }
+      ];
+    }
+
+    var validSub = chips.some(function (c) { return c.v === S.qSub; });
+    if (!validSub) S.qSub = "";
+
+    var q = norm(S.qQuery);
+    var qc = compact(S.qQuery);
+    var rows = base.filter(function (r) {
+      if (lane === "clarify" && S.qSub && S.qSub !== "done" && r.state !== S.qSub) return false;
+      if (lane === "pruefung" && S.qSub) {
+        if (S.qSub === "red" && r.chase !== "red") return false;
+        if (S.qSub === "orange" && r.chase !== "orange") return false;
+        if (S.qSub === "fresh" && r.chase) return false;
+      }
+      if ((lane === "pack" || lane === "ship") && S.qSub && shipKind(r) !== S.qSub) return false;
+      if (q) {
+        var hh = hay(r);
+        if (hh.indexOf(q) < 0 && !(qc.length >= 3 && hh.indexOf(qc) >= 0)) return false;
+      }
+      return true;
+    });
+
+    if (lane === "clarify") {
+      rows.sort(function (a, b) { return (b.mailAtMs || b.datumMs || 0) - (a.mailAtMs || a.datumMs || 0); });
+    } else if (lane === "chase" || lane === "pruefung") {
+      rows.sort(function (a, b) {
+        var ax = a.askMs || a.mailAtMs || a.datumMs || 0;
+        var bx = b.askMs || b.mailAtMs || b.datumMs || 0;
+        return ax - bx;
+      });
+    } else {
+      rows.sort(function (a, b) { return (a.datumMs || 0) - (b.datumMs || 0); });
+    }
+
+    h += "<div class=\"q-bar\">";
+    h += "<input id=\"qQ\" class=\"grow\" placeholder=\"Im Arbeitskorb suchen (Stock-ID, R-Nummer, Teilenummer, Mail-Text…)\" value=\"" + esc(S.qQuery) + "\">";
+    if (chips.length > 1) {
+      h += "<div class=\"q-chips\">" + chips.map(function (c) {
+        return "<button type=\"button\" class=\"q-chip" + (S.qSub === c.v ? " on" : "") + "\" data-qsub=\"" + esc(c.v) + "\">" + esc(c.l) + "</button>";
+      }).join("") + "</div>";
+    }
+    h += "</div>";
+
+    if (rows.length) {
+      h += "<div class=\"q-list\">" + rows.map(function (r) { return queueCardHtml(r, lane); }).join("") + "</div>";
+    } else {
+      var emptyMsg = lane === "clarify" ? "Keine offenen Rückfragen oder Antworten zu prüfen."
+        : lane === "pruefung" ? "Aktuell keine Retouren im Status In Prüfung."
+        : lane === "pack" ? "Alles Grüne ist bereits vorbereitet."
+        : lane === "ship" ? "Keine vorbereiteten Pakete warten auf Abholung."
+        : S.qSub === "asked" ? "Keine laufenden Nachfragen." : "Nichts überfällig — alles im grünen Bereich.";
+      h += "<div class=\"table-wrap\"><div class=\"empty\">" + esc(S.qQuery ? "Keine Treffer für diese Suche." : emptyMsg) + "</div></div>";
+    }
+
+    $("view").innerHTML = h;
+
+    var lt = $("view").querySelectorAll("[data-qlane]");
+    for (var i = 0; i < lt.length; i++) {
+      lt[i].onclick = function () {
+        S.qLane = this.getAttribute("data-qlane");
+        S.qSub = "";
+        renderQueue();
+      };
+    }
+    var sc = $("view").querySelectorAll("[data-qsub]");
+    for (var j = 0; j < sc.length; j++) {
+      sc[j].onclick = function () {
+        S.qSub = this.getAttribute("data-qsub");
+        renderQueue();
+      };
+    }
+    var qEl = $("qQ");
+    var qt = null;
+    qEl.oninput = function () {
+      clearTimeout(qt);
+      qt = setTimeout(function () {
+        S.qQuery = qEl.value;
+        var pos = qEl.selectionStart;
+        renderQueue();
+        var n = $("qQ");
+        if (n) {
+          n.focus();
+          try { n.setSelectionRange(pos, pos); } catch (e) {}
+        }
+      }, 180);
+    };
+    var acts = $("view").querySelectorAll("[data-qact]");
+    for (var k = 0; k < acts.length; k++) {
+      acts[k].onclick = function (e) {
+        e.stopPropagation();
+        var act = this.getAttribute("data-qact");
+        var uid = this.getAttribute("data-u");
+        var card = this.closest ? this.closest(".q-card") : null;
+        runQueueAct(act, uid, card);
+      };
+    }
   }
 
   function bindSearch(id, f, rerender) {
@@ -848,6 +1234,8 @@
       h += "<span class=\"quick-chk" + (r.geliefert ? " on" : "") + "\">" + chkBtn(r, "geliefert") + " Geliefert</span>";
     }
     if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn green\" id=\"qGreen\">Auf Grün setzen</button>";
+    if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn ghost\" id=\"qAsk\">Nachfrage markieren</button>";
+    if (isAlfah) h += "<button type=\"button\" class=\"btn ghost\" id=\"qCopyAsk\">Nachfrage-Text</button>";
     if (tab.archive) h += "<button type=\"button\" class=\"btn ghost\" id=\"qRestore\">Zurück nach Alfah</button>";
     h += linksHtml(r);
     h += "</div>";
@@ -897,6 +1285,24 @@
         closeDrawer();
         load(false);
       }, function () { btn.disabled = false; });
+    };
+    if ($("qAsk")) $("qAsk").onclick = function () {
+      var btn = this;
+      btn.disabled = true;
+      call("rtpMarkNachfrage", [r.row, ident(r)], function (res) {
+        r.ask = res.ask || r.ask;
+        r.askMs = Date.now();
+        r.chase = res.chase || "orange";
+        toast("Nachfrage markiert · " + rowLabel(r), "ok");
+        openEntry(r);
+        renderNav();
+        render();
+        load(false);
+      }, function () { btn.disabled = false; });
+    };
+    if ($("qCopyAsk")) $("qCopyAsk").onclick = function () {
+      if (copyText(chaseTemplate(r))) toast("Nachfrage-Text kopiert · " + rowLabel(r), "ok");
+      else toast("Kopieren nicht möglich", "err");
     };
     if ($("qRestore")) $("qRestore").onclick = function () {
       var btn = this;
@@ -1115,6 +1521,15 @@
       e.preventDefault();
       e.stopPropagation();
       toggleChk(c);
+      return;
+    }
+    var ca = e.target && e.target.closest ? e.target.closest("[data-copy-ask]") : null;
+    if (ca) {
+      e.preventDefault();
+      e.stopPropagation();
+      var row = S.idx[ca.getAttribute("data-copy-ask")];
+      if (row && copyText(chaseTemplate(row))) toast("Nachfrage-Text kopiert · " + rowLabel(row), "ok");
+      else toast("Kopieren nicht möglich", "err");
       return;
     }
     var b = e.target && e.target.closest ? e.target.closest("[data-copy]") : null;
