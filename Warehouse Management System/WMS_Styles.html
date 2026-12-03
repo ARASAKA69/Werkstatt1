@@ -8560,130 +8560,283 @@
     font-weight: 800;
     cursor: pointer;
   }
-  .carol-not-ordered-modal {
+  .alfah-offen-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto 12px;
+    padding: 12px 16px;
+    border-radius: 14px;
+    border: 2px solid #f85149;
+    background: linear-gradient(90deg, rgba(127, 29, 29, 0.92) 0%, rgba(69, 10, 10, 0.94) 100%);
+    box-shadow: 0 8px 28px rgba(248, 81, 73, 0.32);
+    color: #fff5f5;
+  }
+  .alfah-offen-banner[hidden] {
+    display: none !important;
+  }
+  .alfah-offen-banner.is-ordered {
+    border-color: #f59e0b;
+    background: linear-gradient(90deg, rgba(120, 53, 15, 0.92) 0%, rgba(20, 83, 45, 0.86) 100%);
+    box-shadow: 0 8px 24px rgba(245, 158, 11, 0.25);
+  }
+  .alfah-offen-banner-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .alfah-offen-banner-badge {
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .alfah-offen-banner.is-ordered .alfah-offen-banner-badge {
+    background: #d97706;
+  }
+  .alfah-offen-banner-text {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: #fff5f5;
+  }
+  .alfah-offen-banner-btn {
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .alfah-offen-banner-btn:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
+  .alfah-offen-modal {
     position: fixed;
     inset: 0;
-    z-index: 10055;
+    z-index: 10250;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 20px;
-    background: rgba(8, 6, 10, 0.84);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: rgba(8, 4, 6, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
   }
-  .carol-not-ordered-modal[hidden] {
+  .alfah-offen-modal[hidden] {
     display: none !important;
   }
-  .carol-not-ordered-card {
-    width: min(520px, calc(100vw - 28px));
-    border-radius: 20px;
-    border: 2px solid rgba(248, 81, 73, 0.85);
-    background: linear-gradient(180deg, rgba(36, 12, 14, 0.98) 0%, rgba(15, 17, 23, 0.99) 100%);
-    padding: 24px 22px 20px;
+  .alfah-offen-card {
+    width: min(640px, calc(100vw - 24px));
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    border-radius: 22px;
+    border: 3px solid #f85149;
+    background: linear-gradient(180deg, rgba(48, 12, 16, 0.99) 0%, rgba(15, 17, 23, 0.99) 100%);
+    padding: 26px 26px 22px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 36px rgba(248, 81, 73, 0.35);
+    gap: 14px;
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.78), 0 0 46px rgba(248, 81, 73, 0.48);
     text-align: left;
+    animation: alfahWarnPop 0.22s ease-out;
   }
-  .carol-not-ordered-kicker {
+  .alfah-offen-card.is-ordered {
+    border-color: #f59e0b;
+    background: linear-gradient(180deg, rgba(44, 28, 10, 0.99) 0%, rgba(14, 22, 20, 0.99) 100%);
+    box-shadow: 0 30px 90px rgba(0, 0, 0, 0.78), 0 0 40px rgba(245, 158, 11, 0.36);
+  }
+  @keyframes alfahWarnPop {
+    0% { opacity: 0; transform: scale(0.94); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  .alfah-offen-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .alfah-offen-kicker {
     color: #ff7b72;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 1.3px;
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 1.4px;
     text-transform: uppercase;
   }
-  .carol-not-ordered-title {
-    color: #fff5f5;
-    font-size: 22px;
-    font-weight: 900;
-    line-height: 1.2;
+  .alfah-offen-card.is-ordered .alfah-offen-kicker {
+    color: #fbbf24;
   }
-  .carol-not-ordered-stock {
+  .alfah-offen-stock {
+    display: inline-flex;
+    align-items: center;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(248, 81, 73, 0.22);
+    border: 2px solid rgba(248, 81, 73, 0.7);
+    color: #ffffff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 20px;
+    font-weight: 900;
+    letter-spacing: 0.06em;
+  }
+  .alfah-offen-card.is-ordered .alfah-offen-stock {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.75);
+  }
+  .alfah-offen-title {
+    color: #ffffff;
+    font-size: clamp(22px, 3vw, 28px);
+    font-weight: 900;
+    line-height: 1.18;
+    letter-spacing: 0.2px;
+  }
+  .alfah-offen-rule {
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: rgba(248, 81, 73, 0.18);
+    border: 1.5px solid rgba(248, 81, 73, 0.65);
+    color: #ffe4e6;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  .alfah-offen-card.is-ordered .alfah-offen-rule {
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(34, 197, 94, 0.55);
+    color: #dcfce7;
+  }
+  .alfah-offen-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .alfah-offen-row-card {
+    border-radius: 14px;
+    background: rgba(0, 0, 0, 0.42);
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .alfah-offen-row-status {
     display: inline-flex;
     align-self: flex-start;
-    padding: 4px 12px;
-    border-radius: 999px;
-    background: rgba(248, 81, 73, 0.2);
-    border: 1px solid rgba(248, 81, 73, 0.55);
-    color: #fecaca;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 17px;
-    font-weight: 800;
-    letter-spacing: 0.05em;
-  }
-  .carol-not-ordered-rule {
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: rgba(249, 115, 22, 0.16);
-    border: 1px solid rgba(249, 115, 22, 0.55);
-    color: #ffedd5;
-    font-size: 14px;
-    line-height: 1.45;
-  }
-  .carol-not-ordered-list-wrap {
-    border-radius: 12px;
-    background: rgba(0, 0, 0, 0.34);
-    border: 1px solid rgba(248, 81, 73, 0.32);
-    padding: 10px 12px;
-  }
-  .carol-not-ordered-list-head {
-    font-size: 12px;
-    font-weight: 800;
-    color: #fca5a5;
-    margin-bottom: 6px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  }
-  .carol-not-ordered-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: 190px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 13px;
-    color: #f3f4f6;
-  }
-  .carol-not-ordered-list li {
-    padding: 6px 8px;
+    padding: 5px 11px;
     border-radius: 8px;
-    background: rgba(248, 81, 73, 0.12);
-    border-left: 3px solid #f85149;
-    line-height: 1.35;
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0.3px;
   }
-  .carol-not-ordered-actions {
+  .alfah-offen-row-status--blocked {
+    background: rgba(220, 38, 38, 0.28);
+    border: 1px solid rgba(248, 81, 73, 0.7);
+    color: #fecaca;
+  }
+  .alfah-offen-row-status--ordered {
+    background: rgba(22, 163, 74, 0.24);
+    border: 1px solid rgba(74, 222, 128, 0.65);
+    color: #bbf7d0;
+  }
+  .alfah-offen-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .alfah-offen-field {
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .alfah-offen-field--ok {
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(74, 222, 128, 0.42);
+  }
+  .alfah-offen-field-label {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: #9ca3af;
+    margin-bottom: 4px;
+  }
+  .alfah-offen-field-val {
+    font-size: 16px;
+    font-weight: 800;
+    color: #ffffff;
+    word-break: break-word;
+  }
+  .alfah-offen-hinweis {
+    padding: 12px 14px;
+    border-radius: 11px;
+    background: rgba(245, 158, 11, 0.16);
+    border-left: 4px solid #f59e0b;
+    color: #fef3c7;
+  }
+  .alfah-offen-hinweis-label {
+    font-size: 11px;
+    font-weight: 900;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: #fbbf24;
+    margin-bottom: 4px;
+  }
+  .alfah-offen-hinweis-val {
+    font-size: 16px;
+    font-weight: 800;
+    line-height: 1.4;
+    color: #ffffff;
+    word-break: break-word;
+  }
+  .alfah-offen-actions {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     margin-top: 4px;
   }
-  .carol-not-ordered-btn-lager {
+  .alfah-offen-btn-lager {
     border: none;
     background: linear-gradient(135deg, #f59e0b, #ea580c);
     color: #0b0f14;
-    border-radius: 12px;
-    padding: 14px 16px;
-    font-size: 15px;
+    border-radius: 13px;
+    padding: 15px 18px;
+    font-size: 16px;
     font-weight: 900;
     cursor: pointer;
-    box-shadow: 0 10px 24px rgba(234, 88, 12, 0.32);
+    box-shadow: 0 10px 24px rgba(234, 88, 12, 0.34);
   }
-  .carol-not-ordered-btn-lager:hover {
-    filter: brightness(1.06);
+  .alfah-offen-btn-lager:hover {
+    filter: brightness(1.07);
   }
-  .carol-not-ordered-btn-close {
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: transparent;
-    color: #e5e7eb;
-    border-radius: 11px;
-    padding: 10px 14px;
-    font-size: 13.5px;
-    font-weight: 700;
+  .alfah-offen-btn-close {
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f3f4f6;
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 14.5px;
+    font-weight: 800;
     cursor: pointer;
+  }
+  .alfah-offen-btn-close:hover {
+    background: rgba(255, 255, 255, 0.12);
   }
   .workspace-panel--lager-alert {
     animation: wmsLagerAlertPulse 1.4s ease 2;
@@ -8692,33 +8845,75 @@
     0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
     50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.65), 0 0 28px rgba(248, 81, 73, 0.45); }
   }
-  html[data-theme="light"] .carol-not-ordered-card {
-    background: linear-gradient(180deg, #fff5f5 0%, #ffffff 100%);
+  html[data-theme="light"] .alfah-offen-card {
+    background: linear-gradient(180deg, #fff1f2 0%, #ffffff 100%);
     color: #1f2937;
   }
-  html[data-theme="light"] .carol-not-ordered-title {
+  html[data-theme="light"] .alfah-offen-card.is-ordered {
+    background: linear-gradient(180deg, #fffbeb 0%, #ffffff 100%);
+  }
+  html[data-theme="light"] .alfah-offen-title {
     color: #991b1b;
   }
-  html[data-theme="light"] .carol-not-ordered-stock {
+  html[data-theme="light"] .alfah-offen-card.is-ordered .alfah-offen-title {
+    color: #92400e;
+  }
+  html[data-theme="light"] .alfah-offen-stock {
     color: #991b1b;
     background: rgba(248, 81, 73, 0.12);
   }
-  html[data-theme="light"] .carol-not-ordered-rule {
-    background: rgba(249, 115, 22, 0.12);
-    color: #7c2d12;
+  html[data-theme="light"] .alfah-offen-card.is-ordered .alfah-offen-stock {
+    color: #92400e;
+    background: rgba(245, 158, 11, 0.15);
   }
-  html[data-theme="light"] .carol-not-ordered-list-wrap {
-    background: #fef2f2;
+  html[data-theme="light"] .alfah-offen-rule {
+    background: #fee2e2;
+    color: #7f1d1d;
   }
-  html[data-theme="light"] .carol-not-ordered-list-head {
-    color: #b91c1c;
+  html[data-theme="light"] .alfah-offen-card.is-ordered .alfah-offen-rule {
+    background: #dcfce7;
+    color: #14532d;
   }
-  html[data-theme="light"] .carol-not-ordered-list {
+  html[data-theme="light"] .alfah-offen-row-card {
+    background: #f9fafb;
+    border-color: rgba(0, 0, 0, 0.12);
+  }
+  html[data-theme="light"] .alfah-offen-row-status--blocked {
+    background: #fee2e2;
+    color: #991b1b;
+  }
+  html[data-theme="light"] .alfah-offen-row-status--ordered {
+    background: #dcfce7;
+    color: #166534;
+  }
+  html[data-theme="light"] .alfah-offen-field {
+    background: #ffffff;
+    border-color: rgba(0, 0, 0, 0.1);
+  }
+  html[data-theme="light"] .alfah-offen-field--ok {
+    background: #f0fdf4;
+    border-color: rgba(22, 163, 74, 0.35);
+  }
+  html[data-theme="light"] .alfah-offen-field-label {
+    color: #4b5563;
+  }
+  html[data-theme="light"] .alfah-offen-field-val {
+    color: #111827;
+  }
+  html[data-theme="light"] .alfah-offen-hinweis {
+    background: #fef3c7;
+    color: #78350f;
+  }
+  html[data-theme="light"] .alfah-offen-hinweis-label {
+    color: #b45309;
+  }
+  html[data-theme="light"] .alfah-offen-hinweis-val {
+    color: #111827;
+  }
+  html[data-theme="light"] .alfah-offen-btn-close {
+    border-color: rgba(0, 0, 0, 0.22);
+    background: rgba(0, 0, 0, 0.04);
     color: #1f2937;
-  }
-  html[data-theme="light"] .carol-not-ordered-btn-close {
-    border-color: rgba(0, 0, 0, 0.18);
-    color: #374151;
   }
   html[data-theme="light"] .wms-cast-dialog {
     background: linear-gradient(180deg, #f4fffc 0%, #ffffff 100%);

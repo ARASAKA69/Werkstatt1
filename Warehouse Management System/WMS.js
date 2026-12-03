@@ -33,10 +33,18 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.34",
+    date: "03.12.2026",
+    notes:
+      "• Neue Alfah-Sperrliste („offene Bestellungen Alfah“ / Tab „Offen“) direkt im WMS angebunden & gecached: Beim Öffnen einer betroffenen Stock-ID erscheint sofort ein großes, unübersehbares Warn-Fenster plus Dauer-Warnbanner im HUD mit allen Zeilen-Infos (Offen seit, Hinweis aus Spalte E sowie Bestellt am / durch aus Spalte C & D, falls bereits wieder frei & nachbestellt).\n\n" +
+      "• Carol „Not ordered“-Sperre im WMS-Carol-Start, Tampermonkey (v5.7) und DailyPlanning (v1.6) entfernt, damit die Ausgabe nicht mehr blockiert wird — stattdessen warnt die Alfah-Liste direkt beim Öffnen der Stock-ID.\n\n" +
+      "• DYMO-Etikettendruck bei „Auftrag beenden & Carol starten“ startet wieder sofort beim Klick (nicht erst nachdem Speichern/Carol komplett durch ist), ohne doppelten Druck bei Retry."
+  },
+  {
     version: "2.2.33",
     date: "02.12.2026",
     notes:
-      "• Auftrag-Sperre (Kollege noch in Stock-ID): Im Sperr-Fenster gibt es jetzt den Button „Kollegen rauswerfen & übernehmen“ (mit Sicherheits-Klick „Wirklich übernehmen?“). Damit kann ein blockierter Auftrag sofort übernommen werden, wenn jemand den PC verlassen hat — beim ausgeloggten Kollegen wird die Stock-ID automatisch geschlossen."
+      "• Auftrag-Sperre (Kollege noch in Stock-ID nach Feierabend): Im Sperr-Fenster gibt es jetzt den Button „Kollegen rauswerfen & übernehmen“. Damit kann ein blockierter Auftrag sofort übernommen werden, wenn jemand mit der StockID Feierabend macht — beim anderem PC wird die Stock-ID automatisch geschlossen."
   },
   {
     version: "2.2.32",
@@ -393,7 +401,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.33";
+const WMS_APP_VERSION = "2.2.34";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -409,6 +417,8 @@ const KOMMENTAR_VERLAUF_TAB = "Kommentar Verlauf";
 const AAG_LIEFERSCHEINE_SHEET_ID = "1CnV8VDxHAk-xzuOzfS2qjHgVR9zVtQYa90g0L7FHUXA";
 const AAG_LIEFERSCHEINE_TAB = "History 2026";
 const AAG_LIEFERSCHEINE_TAB_ID = 1753611365;
+const ALFAH_OFFEN_SHEET_ID = "1Zf59jQxZpLLk-xpE-LQIk69ll3h5iqfZZu6cA7C8_h8";
+const ALFAH_OFFEN_TAB = "Offen";
 const INFO_LAGER_EXIT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAdKbE3vo/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=ZH4dELMG9ATRM5Il92TrSsPAx0IKSwtSdR63q6OZo0s";
 const EXIT_HUD_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxAz9jQS2cpMcyaDr86zBx7pVaY0hxzdp7rupT_wcfxqU4jgwmvhvv-WtX0D7JcE1JsXA/exec";
 const INFO_LAGER_EXIT_HUD_BUTTON = 0;
@@ -5074,6 +5084,91 @@ function getAagLieferscheinCache() {
     return { success: true, byLs: byLs, version: Date.now() };
   } catch (err) {
     return { success: false, message: String(err.message || err), byLs: {} };
+  }
+}
+
+function getAlfahOffenCache() {
+  try {
+    var ss = SpreadsheetApp.openById(ALFAH_OFFEN_SHEET_ID);
+    var sheet = ss.getSheetByName(ALFAH_OFFEN_TAB);
+    if (!sheet) sheet = ss.getSheets()[0];
+    if (!sheet) return { success: false, message: "Tab '" + ALFAH_OFFEN_TAB + "' nicht gefunden", byStock: {}, count: 0 };
+
+    var lastRow = sheet.getLastRow();
+    var lastCol = Math.max(5, Math.min(12, sheet.getLastColumn() || 5));
+    if (lastRow < 2) return { success: true, byStock: {}, count: 0, version: Date.now() };
+
+    var values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+    var headerIdx = 1;
+    for (var h = 0; h < Math.min(5, values.length); h++) {
+      var c0 = String(values[h][0] || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+      if (c0.indexOf("stock") !== -1) {
+        headerIdx = h;
+        break;
+      }
+    }
+
+    var hdrRow = values[headerIdx] || [];
+    var stockCol = 0;
+    var offenSeitCol = 1;
+    var bestelltAmCol = 2;
+    var durchCol = 3;
+    var hinweisCol = 4;
+
+    for (var c = 0; c < hdrRow.length; c++) {
+      var normH = String(hdrRow[c] || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+      if (!normH) continue;
+      if (normH.indexOf("stock") !== -1) stockCol = c;
+      else if (normH.indexOf("offensei") !== -1 || normH === "offen") offenSeitCol = c;
+      else if (normH.indexOf("bestell") !== -1) bestelltAmCol = c;
+      else if (normH === "durch" || normH.indexOf("bearbeit") !== -1) durchCol = c;
+      else if (normH.indexOf("hinweis") !== -1 || normH.indexOf("kommentar") !== -1 || normH.indexOf("bemerkung") !== -1 || normH.indexOf("info") !== -1) hinweisCol = c;
+    }
+
+    var byStock = {};
+    var count = 0;
+    for (var r = headerIdx + 1; r < values.length; r++) {
+      var row = values[r];
+      var sid = normalizeStockId(row[stockCol]);
+      if (!sid || !/^[A-Z0-9]{4,}$/.test(sid)) continue;
+
+      var offenSeit = String(row[offenSeitCol] || "").trim();
+      var bestelltAm = String(row[bestelltAmCol] || "").trim();
+      var durch = String(row[durchCol] || "").trim();
+      var hinweis = String(row[hinweisCol] || "").trim();
+      var extra = [];
+
+      for (var ec = 0; ec < row.length; ec++) {
+        if (ec === stockCol || ec === offenSeitCol || ec === bestelltAmCol || ec === durchCol || ec === hinweisCol) continue;
+        var ev = String(row[ec] || "").trim();
+        if (!ev) continue;
+        var elabel = String((hdrRow[ec] || "")).trim() || ("Spalte " + String.fromCharCode(65 + ec));
+        extra.push({ label: elabel, value: ev });
+      }
+
+      var ordered = !!(bestelltAm || durch);
+      if (!byStock[sid]) byStock[sid] = [];
+      byStock[sid].push({
+        row: r + 1,
+        stockId: sid,
+        offenSeit: offenSeit,
+        bestelltAm: bestelltAm,
+        durch: durch,
+        hinweis: hinweis,
+        extra: extra,
+        ordered: ordered
+      });
+      count++;
+    }
+
+    return {
+      success: true,
+      byStock: byStock,
+      count: count,
+      version: Date.now()
+    };
+  } catch (err) {
+    return { success: false, message: String(err.message || err), byStock: {}, count: 0 };
   }
 }
 

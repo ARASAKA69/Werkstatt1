@@ -201,6 +201,13 @@
   </header>
 
   <main class="wms-main">
+  <div id="alfahOffenBanner" class="alfah-offen-banner" hidden role="alert">
+    <div class="alfah-offen-banner-main">
+      <div class="alfah-offen-banner-badge" id="alfahOffenBannerBadge">⛔ ALFAH GESPERRT</div>
+      <div class="alfah-offen-banner-text" id="alfahOffenBannerText"></div>
+    </div>
+    <button type="button" class="alfah-offen-banner-btn" onclick="openAlfahOffenModalForCurrent()">🔍 Details öffnen</button>
+  </div>
   <div class="dashboard-grid overlay-block" id="mainGrid">
   
   <div class="card card--info">
@@ -1283,22 +1290,18 @@
   </div>
 </div>
 
-<div id="carolNotOrderedModal" class="carol-not-ordered-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="carolNotOrderedTitle">
-  <div class="carol-not-ordered-card">
-    <div class="carol-not-ordered-kicker">⚠️ Carol Spare Parts Warnung</div>
-    <div class="carol-not-ordered-title" id="carolNotOrderedTitle">Teile in Carol NICHT bestellt!</div>
-    <div class="carol-not-ordered-stock" id="carolNotOrderedStock"></div>
-    <div class="carol-not-ordered-rule">
-      Diese Kiste wurde <strong>NICHT</strong> auf die Tagesliste gesetzt.<br>
-      Bitte die Kiste im <strong>LAGER einlagern</strong>!
+<div id="alfahOffenModal" class="alfah-offen-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="alfahOffenTitle">
+  <div class="alfah-offen-card" id="alfahOffenCard">
+    <div class="alfah-offen-head">
+      <div class="alfah-offen-kicker" id="alfahOffenKicker">⛔ OFFENE BESTELLUNGEN ALFAH</div>
+      <div class="alfah-offen-stock" id="alfahOffenStock"></div>
     </div>
-    <div class="carol-not-ordered-list-wrap">
-      <div class="carol-not-ordered-list-head" id="carolNotOrderedCount">Nicht bestellte Positionen in Carol:</div>
-      <ul class="carol-not-ordered-list" id="carolNotOrderedList"></ul>
-    </div>
-    <div class="carol-not-ordered-actions">
-      <button type="button" class="carol-not-ordered-btn-lager" onclick="focusLagerAfterNotOrdered()">📦 Ins Lager einlagern (Regal wählen)</button>
-      <button type="button" class="carol-not-ordered-btn-close" onclick="closeCarolNotOrderedModal()">Schließen</button>
+    <div class="alfah-offen-title" id="alfahOffenTitle">ALFAH GESPERRT — TEIL NICHT BESTELLT!</div>
+    <div class="alfah-offen-rule" id="alfahOffenRule"></div>
+    <div class="alfah-offen-rows" id="alfahOffenRows"></div>
+    <div class="alfah-offen-actions">
+      <button type="button" class="alfah-offen-btn-lager" onclick="focusLagerAfterAlfahWarning()">📦 Ins Lager einlagern (Regal wählen)</button>
+      <button type="button" class="alfah-offen-btn-close" onclick="closeAlfahOffenModal()">Verstanden / Schließen</button>
     </div>
   </div>
 </div>
