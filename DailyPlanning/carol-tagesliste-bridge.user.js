@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Carol Tagesliste Herausgegeben Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.5
-// @description  Carol Herausgegeben Automatisierung // Tagesliste
+// @version      1.6
+// @description  Carol Herausgegeben Automatisierung // Tagesliste (ohne Not-Ordered-Sperre)
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
 // @match        *://docs.google.com/spreadsheets/*
@@ -18,13 +18,11 @@
 (function () {
     'use strict';
 
-    const KEY_QUEUE = 'dpl_tl_carol_queue_v5';
-    const KEY_STATE = 'dpl_tl_carol_state_v5';
-    const KEY_EVENTS = 'dpl_tl_carol_events_v5';
-    const KEY_ABORT = 'dpl_tl_carol_abort_v5';
-    const KEY_HEARTBEAT = 'dpl_tl_carol_hb_v5';
-    const KEY_NOT_ORDERED = 'dpl_tl_carol_not_ordered_v5';
-    const KEY_BATCH_ID = 'dpl_tl_carol_batch_v5';
+    const KEY_QUEUE = 'dpl_tl_carol_queue_v6';
+    const KEY_STATE = 'dpl_tl_carol_state_v6';
+    const KEY_EVENTS = 'dpl_tl_carol_events_v6';
+    const KEY_ABORT = 'dpl_tl_carol_abort_v6';
+    const KEY_HEARTBEAT = 'dpl_tl_carol_hb_v6';
 
     try {
         if (typeof GM_setValue === 'function') {
@@ -32,6 +30,8 @@
             GM_setValue('dpl_tl_carol_queue_v2', '[]');
             GM_setValue('dpl_tl_carol_queue_v3', '[]');
             GM_setValue('dpl_tl_carol_queue_v4', '[]');
+            GM_setValue('dpl_tl_carol_queue_v5', '[]');
+            GM_setValue('dpl_tl_carol_not_ordered_v5', '[]');
         }
     } catch (e0) {}
 
@@ -218,7 +218,6 @@
                         rows: ev.rows || [],
                         status: ev.status || 'ok',
                         message: ev.message || '',
-                        notOrderedParts: Array.isArray(ev.notOrderedParts) ? ev.notOrderedParts : [],
                         ts: ev.ts
                     }, 0);
                 }
@@ -282,12 +281,6 @@
                         bySid[sid] = job;
                         freshQueue.push(job);
                     }
-                }
-                const nextBatchId = String((d.payload && d.payload.batchId) || '');
-                const prevBatch = readJson(KEY_BATCH_ID, null);
-                if (nextBatchId && (!prevBatch || prevBatch.id !== nextBatchId)) {
-                    writeJson(KEY_BATCH_ID, { id: nextBatchId, ts: Date.now() });
-                    writeJson(KEY_NOT_ORDERED, []);
                 }
                 writeJson(KEY_ABORT, { ts: 0 });
                 writeJson(KEY_QUEUE, freshQueue);
@@ -387,8 +380,7 @@
         });
     }
 
-    function pushResultEvent(stockId, status, message, jobMeta, extra) {
-        const notOrderedParts = (extra && Array.isArray(extra.notOrderedParts)) ? extra.notOrderedParts : [];
+    function pushResultEvent(stockId, status, message, jobMeta) {
         const ev = {
             eventId: stockId + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
             stockId: stockId,
@@ -396,7 +388,6 @@
             rows: (jobMeta && jobMeta.rows) || [],
             status: status,
             message: message || '',
-            notOrderedParts: notOrderedParts,
             ts: Date.now()
         };
         const list = readJson(KEY_EVENTS, []);
@@ -413,7 +404,6 @@
             rows: ev.rows,
             status: ev.status,
             message: ev.message,
-            notOrderedParts: ev.notOrderedParts,
             ts: ev.ts
         };
         sendToOpenerAllFrames(msgPayload);
@@ -494,99 +484,6 @@
                     font-weight: 700;
                     cursor: pointer;
                 }
-                #dpl-tl-not-ordered-overlay {
-                    position: fixed;
-                    top: 20px;
-                    right: 20px;
-                    width: min(460px, calc(100vw - 40px));
-                    max-height: calc(100vh - 40px);
-                    display: flex;
-                    flex-direction: column;
-                    background: rgba(24, 9, 12, 0.98);
-                    border: 2px solid #f85149;
-                    border-radius: 12px;
-                    color: #ffe4e6;
-                    font-family: "Segoe UI", Consolas, monospace;
-                    z-index: 1000001;
-                    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72), 0 0 28px rgba(248, 81, 73, 0.45);
-                    overflow: hidden;
-                }
-                .dpl-no-head {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 10px;
-                    padding: 12px 14px;
-                    background: rgba(248, 81, 73, 0.22);
-                    border-bottom: 1px solid rgba(248, 81, 73, 0.5);
-                    font-weight: 900;
-                    font-size: 13px;
-                    color: #ff7b72;
-                    letter-spacing: 0.4px;
-                }
-                .dpl-no-sub {
-                    padding: 10px 14px 6px;
-                    font-size: 12.5px;
-                    color: #fecaca;
-                    line-height: 1.4;
-                }
-                .dpl-no-list {
-                    padding: 6px 14px 12px;
-                    overflow-y: auto;
-                    display: flex;
-                    flex-direction: column;
-                    gap: 8px;
-                }
-                .dpl-no-item {
-                    padding: 9px 11px;
-                    border-radius: 8px;
-                    background: rgba(0, 0, 0, 0.36);
-                    border: 1px solid rgba(248, 81, 73, 0.4);
-                }
-                .dpl-no-item-top {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 8px;
-                    margin-bottom: 4px;
-                }
-                .dpl-no-sid {
-                    font-size: 15px;
-                    font-weight: 900;
-                    color: #ffffff;
-                    letter-spacing: 0.5px;
-                }
-                .dpl-no-link {
-                    color: #7dd3fc;
-                    font-size: 11.5px;
-                    font-weight: 700;
-                    text-decoration: none;
-                }
-                .dpl-no-link:hover { text-decoration: underline; }
-                .dpl-no-parts {
-                    font-size: 12px;
-                    color: #fca5a5;
-                    line-height: 1.4;
-                }
-                .dpl-no-foot {
-                    display: flex;
-                    gap: 8px;
-                    justify-content: flex-end;
-                    padding: 10px 14px;
-                    border-top: 1px solid rgba(248, 81, 73, 0.35);
-                    background: rgba(0, 0, 0, 0.25);
-                }
-                .dpl-no-btn {
-                    background: rgba(248, 81, 73, 0.18);
-                    border: 1px solid rgba(248, 81, 73, 0.7);
-                    color: #ffe4e6;
-                    border-radius: 6px;
-                    padding: 6px 11px;
-                    font-size: 12px;
-                    font-weight: 800;
-                    cursor: pointer;
-                }
-                .dpl-no-btn:hover { background: rgba(248, 81, 73, 0.32); }
             `;
             document.head.appendChild(st);
         }
@@ -603,7 +500,7 @@
                     <div class="dpl-tl-step" id="dpl-tl-step-txt">${currentStepText || 'Bereit für Stock-IDs vom HUD'}</div>
                 </div>
                 <div class="dpl-tl-foot">
-                    <span>Carol Bridge v1.5 · [ESC] Stop</span>
+                    <span>Carol Bridge v1.3 · [ESC] Stop</span>
                     <span>By Arasaka</span>
                 </div>
             `;
@@ -850,26 +747,10 @@
 
     function getEffectiveVal(item) {
         const vals = item.values || [];
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].proposedValue) {
-                return { payload: vals[i].proposedValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].originalValue) {
-                return { payload: vals[i].originalValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].proposedValue) {
-                return { payload: vals[i].proposedValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].originalValue) {
-                return { payload: vals[i].originalValue, state: vals[i].state };
-            }
-        }
+        const pa = vals.find(v => v.sourceType === 'POST_AUTHORIZATION' && v.proposedValue);
+        if (pa) return { payload: pa.proposedValue, state: pa.state };
+        const auth = vals.find(v => v.sourceType === 'AUTHORIZATION' && v.proposedValue);
+        if (auth) return { payload: auth.proposedValue, state: auth.state };
         const ecVal = vals.find(v => v.sourceType === 'ENTRY_CHECK');
         if (ecVal) {
             if (item.verified && ecVal.proposedValue) return { payload: ecVal.proposedValue, state: ecVal.state };
@@ -981,215 +862,36 @@
         return m ? m[1] : '';
     }
 
-    function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-
-    function clearNotOrderedOverlay() {
-        const old = document.getElementById('dpl-tl-not-ordered-overlay');
-        if (old) old.remove();
-    }
-
-    function recordNotOrderedStock(stockId, parts, carolUrl) {
-        const list = readJson(KEY_NOT_ORDERED, []);
-        const next = Array.isArray(list) ? list.filter(x => x && x.stockId !== stockId) : [];
-        next.push({
-            stockId: stockId,
-            parts: Array.isArray(parts) ? parts : [],
-            carolUrl: carolUrl || ('https://carol.autohero.com/en-GB/refurbishment?rsv=' + encodeURIComponent(stockId)),
-            ts: Date.now()
-        });
-        writeJson(KEY_NOT_ORDERED, next);
-        renderNotOrderedOverlay(next);
-    }
-
-    function renderNotOrderedOverlay(entries) {
-        if (!document.body) return;
-        const list = Array.isArray(entries) ? entries : readJson(KEY_NOT_ORDERED, []);
-        if (!Array.isArray(list) || !list.length) {
-            clearNotOrderedOverlay();
-            return;
-        }
-        ensureHud();
-        let box = document.getElementById('dpl-tl-not-ordered-overlay');
-        if (!box) {
-            box = document.createElement('div');
-            box.id = 'dpl-tl-not-ordered-overlay';
-            document.body.appendChild(box);
-        }
-        const itemsHtml = list.map((entry) => {
-            const pTxt = (entry.parts && entry.parts.length) ? entry.parts.map(p => '• ' + escapeHtml(p)).join('<br>') : '• Status „Not ordered“ unter Spare Parts';
-            return '<div class="dpl-no-item">'
-                + '<div class="dpl-no-item-top">'
-                + '<span class="dpl-no-sid">' + escapeHtml(entry.stockId) + '</span>'
-                + '<a class="dpl-no-link" href="' + escapeHtml(entry.carolUrl || '') + '" target="_blank" rel="noopener">↗ In Carol öffnen</a>'
-                + '</div>'
-                + '<div class="dpl-no-parts">' + pTxt + '</div>'
-                + '</div>';
-        }).join('');
-        box.innerHTML = ''
-            + '<div class="dpl-no-head">'
-            + '<span>⛔ AUSGABE GESTOPPT — TEILE NICHT BESTELLT (' + list.length + ')</span>'
-            + '<button type="button" class="dpl-no-btn" id="dpl-no-close-x">×</button>'
-            + '</div>'
-            + '<div class="dpl-no-sub">Folgende Stock-IDs haben in Carol unter Spare Parts noch Positionen auf <strong>Not ordered</strong> und wurden <strong>NICHT</strong> herausgegeben:</div>'
-            + '<div class="dpl-no-list">' + itemsHtml + '</div>'
-            + '<div class="dpl-no-foot">'
-            + '<button type="button" class="dpl-no-btn" id="dpl-no-copy-btn">📋 Stock-IDs kopieren</button>'
-            + '<button type="button" class="dpl-no-btn" id="dpl-no-ok-btn">Verstanden</button>'
-            + '</div>';
-        const copyBtn = document.getElementById('dpl-no-copy-btn');
-        if (copyBtn) {
-            copyBtn.onclick = () => {
-                const txt = list.map(e => e.stockId).join('\n');
-                try { navigator.clipboard.writeText(txt); } catch (e) {}
-                copyBtn.textContent = '✓ Kopiert (' + list.length + ')';
-            };
-        }
-        const closeFn = () => clearNotOrderedOverlay();
-        const closeX = document.getElementById('dpl-no-close-x');
-        const okBtn = document.getElementById('dpl-no-ok-btn');
-        if (closeX) closeX.onclick = closeFn;
-        if (okBtn) okBtn.onclick = closeFn;
-    }
-
     function isHandedSpareStatus(status) {
         const s = String(status || '').toUpperCase();
         return s === 'HANDED_OUT' || s === 'SPARE_PARTS_HANDED_OUT';
     }
 
-    function isNotOrderedSpareStatus(status) {
-        const s = String(status || '').trim().toUpperCase();
-        if (!s) return true;
-        if (s.indexOf('NOT_ORDERED') !== -1 || s.indexOf('NOT ORDERED') !== -1 || s.indexOf('UNORDERED') !== -1 || s === 'NO_SPARE_PARTS_ORDERED' || s === 'NO_SPARE_PART_ORDERED') return true;
-        if (s === 'SPARE_PARTS_ORDERED' || s === 'ORDERED'
-            || s === 'SPARE_PARTS_DELIVERED' || s === 'DELIVERED'
-            || s === 'SPARE_PARTS_HANDED_OUT' || s === 'HANDED_OUT'
-            || s === 'SPARE_PARTS_IN_STOCK' || s === 'IN_STOCK'
-            || s === 'SPARE_PARTS_NOT_NEEDED' || s === 'NOT_NEEDED' || s === 'NO_SPARE_PARTS_NEEDED') {
-            return false;
-        }
-        return true;
-    }
-
-    function isOverviewNotOrderedStatus(status) {
-        const s = String(status || '').trim().toUpperCase();
-        if (!s) return false;
-        return s.indexOf('NOT_ORDERED') !== -1
-            || s.indexOf('PARTIALLY_ORDERED') !== -1
-            || s.indexOf('UNORDERED') !== -1
-            || s === 'NO_SPARE_PARTS_ORDERED'
-            || s === 'NO_SPARE_PART_ORDERED';
-    }
-
-    function collectDomNotOrderedParts(refId) {
-        const found = [];
-        try {
-            if (!refId || location.pathname.toLowerCase().indexOf(String(refId).toLowerCase()) === -1) return found;
-            const selects = document.querySelectorAll('select');
-            for (let i = 0; i < selects.length; i++) {
-                const sel = selects[i];
-                const opt = sel.options && sel.options[sel.selectedIndex];
-                const txt = String((opt && opt.text) || sel.value || '').trim();
-                const lc = txt.toLowerCase();
-                if (lc === 'not ordered' || lc.indexOf('not ordered') !== -1 || lc === 'nicht bestellt') {
-                    const row = sel.closest('tr') || sel.closest('[role="row"]') || sel.parentElement;
-                    const label = row ? String(row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90) : 'Spare Part (Not ordered)';
-                    found.push(label || 'Spare Part (Not ordered)');
-                }
-            }
-        } catch (e) {}
-        return found;
-    }
-
-    function describeSpareEntity(effMap) {
-        const svc = effMap.get('VEHICLE_SERVICE_NAME') || effMap.get('DAMAGE_SERVICE_NAME');
-        const dmg = effMap.get('DAMAGE_TYPE');
-        const ecCommon = effMap.get('EC_COMMON_PAYLOAD');
-        const name = (svc && svc.payload && svc.payload.name)
-            || (dmg && dmg.payload && [dmg.payload.partName, dmg.payload.typeName].filter(Boolean).join(' - '))
-            || 'Unbekanntes Teil';
-        const comment = (ecCommon && ecCommon.payload && ecCommon.payload.sparePart && ecCommon.payload.sparePart.comment) || '';
-        return comment ? (name + ' (' + comment + ')') : name;
-    }
-
-    function mergeUniqueParts(lists) {
-        const out = [];
-        const seen = {};
-        for (let i = 0; i < lists.length; i++) {
-            const arr = lists[i] || [];
-            for (let j = 0; j < arr.length; j++) {
-                const v = String(arr[j] || '').trim();
-                if (!v) continue;
-                const k = v.toLowerCase();
-                if (!seen[k]) {
-                    seen[k] = true;
-                    out.push(v);
-                }
-            }
-        }
-        return out;
-    }
-
     async function spareSectionsVerdict(refurbishmentId) {
-        let data = null;
-        try {
-            data = await gqlOne(
-                'refurbishmentDetails',
-                `query refurbishmentDetails($id: UUID!) {
-                  refurbishmentDetails(id: $id) {
-                    id
-                    state
-                    spareParts {
-                      damageSpareParts { status serviceName comment }
-                      serviceWorkSpareParts { status serviceName comment }
-                      vehicleServiceSpareParts { status serviceName comment }
-                    }
-                  }
-                }`,
-                { id: refurbishmentId }
-            );
-        } catch (e) {
-            data = await gqlOne(
-                'refurbishmentDetails',
-                `query refurbishmentDetails($id: UUID!) {
-                  refurbishmentDetails(id: $id) {
-                    id
-                    state
-                    spareParts {
-                      serviceWorkSpareParts { status serviceName }
-                      vehicleServiceSpareParts { status serviceName }
-                    }
-                  }
-                }`,
-                { id: refurbishmentId }
-            );
-        }
+        const data = await gqlOne(
+            'refurbishmentDetails',
+            `query refurbishmentDetails($id: UUID!) {
+              refurbishmentDetails(id: $id) {
+                id
+                state
+                spareParts {
+                  serviceWorkSpareParts { status serviceName }
+                  vehicleServiceSpareParts { status serviceName }
+                }
+              }
+            }`,
+            { id: refurbishmentId }
+        );
         const details = data && data.refurbishmentDetails;
         const spare = details && details.spareParts;
-        const checkGroups = [
+        const groups = [
             { name: 'Maintenance parts', rows: (spare && spare.serviceWorkSpareParts) || [] },
             { name: 'Vehicle services parts', rows: (spare && spare.vehicleServiceSpareParts) || [] }
         ];
-        const allGroups = checkGroups.concat([
-            { name: 'Damage parts', rows: (spare && spare.damageSpareParts) || [] }
-        ]);
-        const notOrderedParts = [];
-        for (let g = 0; g < allGroups.length; g++) {
-            const rows = allGroups[g].rows || [];
-            for (let i = 0; i < rows.length; i++) {
-                const row = rows[i];
-                if (!row) continue;
-                if (isNotOrderedSpareStatus(row.status)) {
-                    const label = row.serviceName || allGroups[g].name;
-                    notOrderedParts.push(row.comment ? (label + ' (' + row.comment + ')') : label);
-                }
-            }
-        }
         let seen = 0;
         let open = 0;
-        for (let g = 0; g < checkGroups.length; g++) {
-            const rows = checkGroups[g].rows || [];
+        for (let g = 0; g < groups.length; g++) {
+            const rows = groups[g].rows || [];
             for (let i = 0; i < rows.length; i++) {
                 if (!rows[i]) continue;
                 seen++;
@@ -1199,8 +901,7 @@
         return {
             state: String((details && details.state) || ''),
             seen: seen,
-            handedOut: notOrderedParts.length === 0 && seen > 0 && open === 0,
-            notOrderedParts: notOrderedParts
+            handedOut: seen > 0 && open === 0
         };
     }
 
@@ -1223,99 +924,38 @@
         if (!refItem && !urlId) return { status: 'error', message: 'Auftrag in Carol nicht gefunden' };
         const refId = (refItem && refItem.id) || urlId;
         let refState = String((refItem && refItem.state) || '');
-
-        if (abortFlag) throw new Error('Abort');
-        if (onStep) onStep('Prüfe Spare Parts…');
-
-        const domNotOrdered = collectDomNotOrderedParts(refId);
-        let verdict = null;
-        try {
-            verdict = await spareSectionsVerdict(refId);
-            if (!refState && verdict && verdict.state) refState = verdict.state;
-        } catch (eVerdict) {
-            verdict = null;
-        }
-
-        if (verdict && verdict.notOrderedParts.length) {
-            const mergedEarly = mergeUniqueParts([verdict.notOrderedParts, domNotOrdered]);
-            return {
-                status: 'not_ordered',
-                message: 'Teile nicht bestellt (' + mergedEarly.length + '): ' + mergedEarly.join(', '),
-                notOrderedParts: mergedEarly
-            };
-        }
-        if (domNotOrdered.length) {
-            return {
-                status: 'not_ordered',
-                message: 'Teile nicht bestellt (' + domNotOrdered.length + '): ' + domNotOrdered.join(', '),
-                notOrderedParts: domNotOrdered
-            };
-        }
-        if (refItem && isOverviewNotOrderedStatus(refItem.refurbishmentSparePartStatus)) {
-            const overviewParts = ['Spare-Part-Status in Carol: ' + String(refItem.refurbishmentSparePartStatus)];
-            return {
-                status: 'not_ordered',
-                message: 'Teile nicht bestellt (1): ' + overviewParts[0],
-                notOrderedParts: overviewParts
-            };
-        }
-
-        if (refState.indexOf('COMPLETED') !== -1) {
-            if (verdict && verdict.handedOut) {
-                return { status: 'ok', message: 'Completed, Maintenance parts und Vehicle services parts sind Herausgegeben' };
+        if (refState.indexOf('COMPLETED') !== -1 || !refItem) {
+            if (onStep) onStep('Prüfe Spare Parts auf der Übersicht…');
+            const verdict = await spareSectionsVerdict(refId);
+            if (!refState) refState = verdict.state;
+            if (refState.indexOf('COMPLETED') !== -1) {
+                if (verdict.handedOut) {
+                    return { status: 'ok', message: 'Completed, Maintenance parts und Vehicle services parts sind Herausgegeben' };
+                }
+                return { status: 'keep', message: 'Completed ohne Edit — Spare Parts nicht vollständig Herausgegeben, Farbe bleibt' };
             }
-            return { status: 'keep', message: 'Completed ohne Edit — Spare Parts nicht vollständig Herausgegeben, Farbe bleibt' };
         }
         if (abortFlag) throw new Error('Abort');
+        if (onStep) onStep('Lade Spare Parts…');
         const pa = await gqlOne('entryCheckPostAuthorization', ENTRY_CHECK_QUERY, { refurbishmentId: refId });
         const ec = pa && pa.entryCheckPostAuthorization;
         if (!ec || !ec.id) {
-            if (verdict && verdict.handedOut) {
+            if (onStep) onStep('Prüfe Spare Parts auf der Übersicht…');
+            const verdict = await spareSectionsVerdict(refId);
+            if (verdict.handedOut) {
                 return { status: 'ok', message: 'Kein Edit-Button, Maintenance parts und Vehicle services parts sind Herausgegeben' };
             }
             return { status: 'keep', message: 'Kein Edit-Button — Farbe in Spalte F bleibt unverändert' };
         }
 
-        const allByEntity = new Map();
         const byEntity = new Map();
         const items = ec.items || [];
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
             if (!item || !item.entityId) continue;
-            if (!allByEntity.has(item.entityId)) allByEntity.set(item.entityId, []);
-            allByEntity.get(item.entityId).push(item);
             if (item.entityType !== 'SERVICE' && item.entityType !== 'DAMAGE') continue;
             if (!byEntity.has(item.entityId)) byEntity.set(item.entityId, []);
             byEntity.get(item.entityId).push(item);
-        }
-
-        const notOrderedParts = [];
-        allByEntity.forEach((entityItems) => {
-            const effMap = new Map();
-            for (let i = 0; i < entityItems.length; i++) {
-                const eff = getEffectiveVal(entityItems[i]);
-                if (eff && eff.payload && eff.payload.payloadType) {
-                    effMap.set(eff.payload.payloadType, { item: entityItems[i], payload: eff.payload, state: eff.state });
-                }
-            }
-            const ecCommon = effMap.get('EC_COMMON_PAYLOAD');
-            if (!ecCommon || !ecCommon.payload.sparePart) return;
-            let declined = false;
-            effMap.forEach((info) => {
-                if (info.state === 'DECLINED' && info.payload.payloadType !== 'DAMAGE_CANCELLATION') declined = true;
-            });
-            if (declined) return;
-            if (isNotOrderedSpareStatus(ecCommon.payload.sparePart.status)) {
-                notOrderedParts.push(describeSpareEntity(effMap));
-            }
-        });
-
-        if (notOrderedParts.length > 0) {
-            return {
-                status: 'not_ordered',
-                message: 'Teile nicht bestellt (' + notOrderedParts.length + '): ' + notOrderedParts.join(', '),
-                notOrderedParts: notOrderedParts
-            };
         }
 
         const updateBatches = [];
@@ -1426,45 +1066,24 @@
         return next;
     }
 
-    async function finishJobAndAdvance(job, status, message, extra) {
+    async function finishJobAndAdvance(job, status, message) {
         const sid = job.stockId;
-        const notOrderedParts = (extra && Array.isArray(extra.notOrderedParts)) ? extra.notOrderedParts : [];
         const remaining = removeJobFromQueue(sid);
-        pushResultEvent(sid, status, message, job, { notOrderedParts: notOrderedParts });
+        pushResultEvent(sid, status, message, job);
         playTone(status === 'ok');
-
-        if (status === 'not_ordered') {
-            recordNotOrderedStock(sid, notOrderedParts, job.carolUrl);
-        } else if (status === 'ok') {
-            const prevNo = readJson(KEY_NOT_ORDERED, []);
-            if (Array.isArray(prevNo) && prevNo.some(x => x && x.stockId === sid)) {
-                const filteredNo = prevNo.filter(x => x && x.stockId !== sid);
-                writeJson(KEY_NOT_ORDERED, filteredNo);
-                renderNotOrderedOverlay(filteredNo);
-            }
-        }
 
         if (remaining.length > 0 && !abortFlag) {
             const nextJob = remaining[0];
             currentSid = nextJob.stockId;
-            setHudStatus(`offen: ${remaining.length} · ${nextJob.stockId}`, status === 'not_ordered' ? `⛔ ${sid} nicht bestellt — weiter…` : 'Nächster Auftrag…', status === 'not_ordered' ? '#f85149' : '#00ffcc', true);
+            setHudStatus(`offen: ${remaining.length} · ${nextJob.stockId}`, 'Nächster Auftrag…', '#00ffcc', true);
             return 'done';
         }
 
         currentSid = '';
-        const blockedAll = readJson(KEY_NOT_ORDERED, []);
-        if (Array.isArray(blockedAll) && blockedAll.length > 0) {
-            renderNotOrderedOverlay(blockedAll);
-            const sidList = blockedAll.map(x => x.stockId).join(', ');
-            setHudStatus(`STOPP · ${blockedAll.length} NICHT BESTELLT`, `⛔ Nicht herausgegeben: ${sidList}`, '#f85149', false);
-            return 'all_done';
-        }
         if (status === 'ok') {
             setHudStatus(`FERTIG · ${sid}`, `✓ ${message}`, '#00ff00', false);
         } else if (status === 'keep') {
             setHudStatus(`FERTIG · ${sid}`, message, '#ffaa00', false);
-        } else if (status === 'not_ordered') {
-            setHudStatus(`STOPP · ${sid}`, `⛔ ${message}`, '#f85149', false);
         } else {
             setHudStatus(`FEHLER · ${sid}`, `✗ ${message}`, '#f85149', false);
         }
@@ -1490,11 +1109,11 @@
                 refurbishmentId: refurbishmentIdFromUrl(job.carolUrl),
                 onBeforeSubmit: () => updateJobInQueue(sid, { phase: 'needs_submit' })
             });
-            return await finishJobAndAdvance(job, result.status, result.message, { notOrderedParts: result.notOrderedParts || [] });
+            return await finishJobAndAdvance(job, result.status, result.message, indexLabel);
         } catch (err) {
             if (err && (err.message === 'Abort' || err.message === 'Reload')) throw err;
             if (isLoginStopError(err)) throw err;
-            return await finishJobAndAdvance(job, 'error', String((err && err.message) || err), null);
+            return await finishJobAndAdvance(job, 'error', String((err && err.message) || err), indexLabel);
         }
     }
 
@@ -1584,13 +1203,6 @@
                     freshQueue.push(job);
                 }
             }
-            const nextBatchId = String((d.payload && d.payload.batchId) || '');
-            const prevBatch = readJson(KEY_BATCH_ID, null);
-            if (nextBatchId && (!prevBatch || prevBatch.id !== nextBatchId)) {
-                writeJson(KEY_BATCH_ID, { id: nextBatchId, ts: Date.now() });
-                writeJson(KEY_NOT_ORDERED, []);
-                clearNotOrderedOverlay();
-            }
             writeJson(KEY_ABORT, { ts: 0 });
             clearAuthPause();
             writeJson(KEY_QUEUE, freshQueue);
@@ -1617,12 +1229,6 @@
     });
 
     if (typeof GM_addValueChangeListener === 'function') {
-        GM_addValueChangeListener(KEY_NOT_ORDERED, () => {
-            if (!isWorkerTab()) return;
-            const list = readJson(KEY_NOT_ORDERED, []);
-            if (Array.isArray(list) && list.length) renderNotOrderedOverlay(list);
-            else clearNotOrderedOverlay();
-        });
         GM_addValueChangeListener(KEY_QUEUE, () => {
             const qNow = readJson(KEY_QUEUE, []);
             const fresh = qNow[0] && qNow[0].addedAt && (Date.now() - Number(qNow[0].addedAt)) < 8000;

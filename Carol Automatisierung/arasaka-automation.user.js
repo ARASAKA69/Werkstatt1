@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name Carol-Automation
 // @namespace http://tampermonkey.net/
-// @version 5.6
-// @description ARASAKA v5.6 - Not-Ordered-Check (API + Details + DOM) vor Delivered, Delivered per API, Packzettel-Teile über Spare-Part-Kommentar
+// @version 5.7
+// @description ARASAKA v5.7 - Delivered per API, Packzettel-Teile über Spare-Part-Kommentar (ohne Not-Ordered-Sperre)
 // @author ARASAKA
 // @match        *://carol.autohero.com/*
 // @updateURL https://github.com/ARASAKA69/Werkstatt1/raw/refs/heads/main/Carol%20Automatisierung/arasaka-automation.user.js
@@ -24,7 +24,7 @@
     let hudElement = null;
     let isLocked = false;
     const speedMultiplier = GM_getValue('arasaka_speed', 1);
-    const TOTAL_STEPS = 5;
+    const TOTAL_STEPS = 4;
     let hudLog = [];
     let currentStep = 0;
     let startTime = null;
@@ -206,59 +206,6 @@
             .a-btn-ok:hover { background: rgba(0,255,204,0.15); }
             .a-btn-cancel { color: #ff4444; }
             .a-btn-cancel:hover { background: rgba(255,68,68,0.15); }
-            #arasaka-not-ordered-overlay {
-                position: fixed;
-                inset: 0;
-                background: rgba(5, 8, 12, 0.86);
-                z-index: 1000001;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                padding: 20px;
-                animation: arasaka-fadein 0.2s ease;
-                pointer-events: all;
-            }
-            .a-warn-box {
-                background: #10090b;
-                border: 2px solid #ff4444;
-                border-radius: 10px;
-                padding: 24px 26px;
-                max-width: 540px;
-                width: 100%;
-                color: #ffe4e6;
-                font-family: 'Segoe UI', Consolas, monospace;
-                box-shadow: 0 0 40px rgba(255, 68, 68, 0.45);
-            }
-            .a-warn-title {
-                font-size: 18px;
-                font-weight: 800;
-                color: #ff6b6b;
-                letter-spacing: 0.6px;
-                margin-bottom: 8px;
-            }
-            .a-warn-sub {
-                font-size: 13.5px;
-                color: #fca5a5;
-                line-height: 1.45;
-                margin-bottom: 14px;
-            }
-            .a-warn-list {
-                margin: 0 0 18px;
-                padding: 10px 14px;
-                list-style: none;
-                background: rgba(255, 68, 68, 0.1);
-                border: 1px solid rgba(255, 68, 68, 0.35);
-                border-radius: 7px;
-                max-height: 220px;
-                overflow-y: auto;
-                font-size: 13px;
-                line-height: 1.5;
-            }
-            .a-warn-list li {
-                padding: 4px 0;
-                border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-            }
-            .a-warn-list li:last-child { border-bottom: none; }
         `;
         document.head.appendChild(style);
     }
@@ -578,26 +525,10 @@
 
     function getEffectiveVal(item) {
         const vals = item.values || [];
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].proposedValue) {
-                return { payload: vals[i].proposedValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].originalValue) {
-                return { payload: vals[i].originalValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].proposedValue) {
-                return { payload: vals[i].proposedValue, state: vals[i].state };
-            }
-        }
-        for (let i = vals.length - 1; i >= 0; i--) {
-            if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].originalValue) {
-                return { payload: vals[i].originalValue, state: vals[i].state };
-            }
-        }
+        const pa = vals.find(v => v.sourceType === 'POST_AUTHORIZATION' && v.proposedValue);
+        if (pa) return { payload: pa.proposedValue, state: pa.state };
+        const auth = vals.find(v => v.sourceType === 'AUTHORIZATION' && v.proposedValue);
+        if (auth) return { payload: auth.proposedValue, state: auth.state };
         const ecVal = vals.find(v => v.sourceType === 'ENTRY_CHECK');
         if (ecVal) {
             if (item.verified && ecVal.proposedValue) return { payload: ecVal.proposedValue, state: ecVal.state };
@@ -836,218 +767,14 @@
         return bits.join(' ');
     }
 
-    function isNotOrderedSpareStatus(status) {
-        const s = String(status || '').trim().toUpperCase();
-        if (!s) return true;
-        if (s.indexOf('NOT_ORDERED') !== -1 || s.indexOf('NOT ORDERED') !== -1 || s.indexOf('UNORDERED') !== -1 || s === 'NO_SPARE_PARTS_ORDERED' || s === 'NO_SPARE_PART_ORDERED') return true;
-        if (s === 'SPARE_PARTS_ORDERED' || s === 'ORDERED'
-            || s === 'SPARE_PARTS_DELIVERED' || s === 'DELIVERED'
-            || s === 'SPARE_PARTS_HANDED_OUT' || s === 'HANDED_OUT'
-            || s === 'SPARE_PARTS_IN_STOCK' || s === 'IN_STOCK'
-            || s === 'SPARE_PARTS_NOT_NEEDED' || s === 'NOT_NEEDED' || s === 'NO_SPARE_PARTS_NEEDED') {
-            return false;
-        }
-        return true;
-    }
-
-    function collectDomNotOrderedParts(refId) {
-        const found = [];
-        try {
-            if (!refId || location.pathname.toLowerCase().indexOf(String(refId).toLowerCase()) === -1) return found;
-            const selects = document.querySelectorAll('select');
-            for (let i = 0; i < selects.length; i++) {
-                const sel = selects[i];
-                const opt = sel.options && sel.options[sel.selectedIndex];
-                const txt = String((opt && opt.text) || sel.value || '').trim();
-                const lc = txt.toLowerCase();
-                if (lc === 'not ordered' || lc.indexOf('not ordered') !== -1 || lc === 'nicht bestellt') {
-                    const row = sel.closest('tr') || sel.closest('[role="row"]') || sel.parentElement;
-                    const label = row ? String(row.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90) : 'Spare Part (Not ordered)';
-                    found.push(label || 'Spare Part (Not ordered)');
-                }
-            }
-        } catch (e) {}
-        return found;
-    }
-
-    function mergeUniqueParts(lists) {
-        const out = [];
-        const seen = {};
-        for (let i = 0; i < lists.length; i++) {
-            const arr = lists[i] || [];
-            for (let j = 0; j < arr.length; j++) {
-                const v = String(arr[j] || '').trim();
-                if (!v) continue;
-                const k = v.toLowerCase();
-                if (!seen[k]) {
-                    seen[k] = true;
-                    out.push(v);
-                }
-            }
-        }
-        return out;
-    }
-
-    function describeSpareEntity(effMap) {
-        const svc = effMap.get('VEHICLE_SERVICE_NAME') || effMap.get('DAMAGE_SERVICE_NAME');
-        const dmg = effMap.get('DAMAGE_TYPE');
-        const ecCommon = effMap.get('EC_COMMON_PAYLOAD');
-        const name = (svc && svc.payload && svc.payload.name)
-            || (dmg && dmg.payload && [dmg.payload.partName, dmg.payload.typeName].filter(Boolean).join(' - '))
-            || 'Unbekanntes Teil';
-        const comment = (ecCommon && ecCommon.payload && ecCommon.payload.sparePart && ecCommon.payload.sparePart.comment) || '';
-        return comment ? (name + ' (' + comment + ')') : name;
-    }
-
-    function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-
-    function resolveStockIdFromUrl() {
-        const params = new URLSearchParams(location.search);
-        const direct = (params.get('arasaka_stock') || params.get('rsv') || '').trim().toUpperCase();
-        if (direct) return direct;
-        return '';
-    }
-
-    async function loadSparePartStatusRows(refId) {
-        let data = null;
-        try {
-            data = await gqlOne(
-                'refurbishmentDetails',
-                `query refurbishmentDetails($id: UUID!) {
-                  refurbishmentDetails(id: $id) {
-                    vehicle { stockNumber }
-                    spareParts {
-                      damageSpareParts { status serviceName comment }
-                      vehicleServiceSpareParts { status serviceName comment }
-                      serviceWorkSpareParts { status serviceName comment }
-                    }
-                  }
-                }`,
-                { id: refId }
-            );
-        } catch (e) {
-            data = await gqlOne(
-                'refurbishmentDetails',
-                `query refurbishmentDetails($id: UUID!) {
-                  refurbishmentDetails(id: $id) {
-                    vehicle { stockNumber }
-                    spareParts {
-                      vehicleServiceSpareParts { status serviceName }
-                      serviceWorkSpareParts { status serviceName }
-                    }
-                  }
-                }`,
-                { id: refId }
-            );
-        }
-        const details = data && data.refurbishmentDetails;
-        const spare = details && details.spareParts;
-        const rows = [];
-        ['damageSpareParts', 'vehicleServiceSpareParts', 'serviceWorkSpareParts'].forEach((key) => {
-            const list = (spare && spare[key]) || [];
-            for (let i = 0; i < list.length; i++) if (list[i]) rows.push(list[i]);
-        });
-        const stockNumber = String((details && details.vehicle && details.vehicle.stockNumber) || '').trim().toUpperCase();
-        return { rows: rows, stockNumber: stockNumber };
-    }
-
-    function collectNotOrderedFromEc(ec) {
-        const notOrdered = [];
-        if (!ec || !Array.isArray(ec.items)) return notOrdered;
-        const byEntity = new Map();
-        for (let i = 0; i < ec.items.length; i++) {
-            const item = ec.items[i];
-            if (!item || !item.entityId) continue;
-            if (!byEntity.has(item.entityId)) byEntity.set(item.entityId, []);
-            byEntity.get(item.entityId).push(item);
-        }
-        byEntity.forEach((entityItems) => {
-            const effMap = new Map();
-            for (let i = 0; i < entityItems.length; i++) {
-                const eff = getEffectiveVal(entityItems[i]);
-                if (eff && eff.payload && eff.payload.payloadType) effMap.set(eff.payload.payloadType, { item: entityItems[i], payload: eff.payload, state: eff.state });
-            }
-            const ecCommon = effMap.get('EC_COMMON_PAYLOAD');
-            if (!ecCommon || !ecCommon.payload.sparePart) return;
-            let declined = false;
-            effMap.forEach((info) => {
-                if (info.state === 'DECLINED' && info.payload.payloadType !== 'DAMAGE_CANCELLATION') declined = true;
-            });
-            if (declined) return;
-            if (isNotOrderedSpareStatus(ecCommon.payload.sparePart.status)) {
-                notOrdered.push(describeSpareEntity(effMap));
-            }
-        });
-        return notOrdered;
-    }
-
-    async function checkSparePartsForNotOrdered() {
-        const refId = await resolveRefurbishmentId();
-        let stockId = resolveStockIdFromUrl();
-        const domNotOrdered = collectDomNotOrderedParts(refId);
-        const detailNotOrdered = [];
-        try {
-            const detailInfo = await loadSparePartStatusRows(refId);
-            if (!stockId && detailInfo.stockNumber) stockId = detailInfo.stockNumber;
-            for (let i = 0; i < detailInfo.rows.length; i++) {
-                const row = detailInfo.rows[i];
-                if (isNotOrderedSpareStatus(row.status)) {
-                    const label = row.serviceName || 'Unbekanntes Teil';
-                    detailNotOrdered.push(row.comment ? (label + ' (' + row.comment + ')') : label);
-                }
-            }
-        } catch (eDetail) {}
-        const pa = await gqlOne('entryCheckPostAuthorization', ENTRY_CHECK_QUERY, { refurbishmentId: refId });
-        const ec = pa && pa.entryCheckPostAuthorization;
-        const ecNotOrdered = (ec && ec.id) ? collectNotOrderedFromEc(ec) : [];
-        const notOrderedParts = mergeUniqueParts([detailNotOrdered, ecNotOrdered, domNotOrdered]);
-        return { refId: refId, ec: ec, stockId: stockId, notOrderedParts: notOrderedParts };
-    }
-
-    function showNotOrderedWarning(parts, stockId) {
-        injectStyles();
-        const old = document.getElementById('arasaka-not-ordered-overlay');
-        if (old) old.remove();
-        const overlay = document.createElement('div');
-        overlay.id = 'arasaka-not-ordered-overlay';
-        const itemsHtml = (parts || []).map(p => '<li>• ' + escapeHtml(p) + '</li>').join('');
-        overlay.innerHTML = `
-            <div class="a-warn-box">
-                <div class="a-warn-title">⛔ STOPP: TEILE IN CAROL NICHT BESTELLT${stockId ? (' · ' + escapeHtml(stockId)) : ''}</div>
-                <div class="a-warn-sub">Mindestens ein Ersatzteil steht unter Spare Parts noch auf <strong>Not ordered</strong>. Auftrag wurde NICHT auf Delivered gestellt und NICHT gedruckt. Kiste im WMS ins LAGER einlagern (nicht auf Tagesliste)!</div>
-                <ul class="a-warn-list">${itemsHtml}</ul>
-                <div class="a-dialog-btns">
-                    <button type="button" class="a-btn a-btn-cancel" id="a-no-close-tab">TAB SCHLIESSEN</button>
-                    <button type="button" class="a-btn a-btn-ok" id="a-no-stay">HIER PRÜFEN</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(overlay);
-        const stayBtn = document.getElementById('a-no-stay');
-        const closeBtn = document.getElementById('a-no-close-tab');
-        if (stayBtn) stayBtn.onclick = () => overlay.remove();
-        if (closeBtn) closeBtn.onclick = () => { overlay.remove(); closeCarolTabLikeCtrlW(); };
-    }
-
-    async function deliveredViaApi(onStep, onlyParts, preloaded) {
+    async function deliveredViaApi(onStep, onlyParts) {
         if (abortMission) throw new Error('Abort');
         if (onStep) onStep('Lade Spare Parts…');
-        const refId = (preloaded && preloaded.refId) ? preloaded.refId : await resolveRefurbishmentId();
+        const refId = await resolveRefurbishmentId();
         const spareRows = (onlyParts && onlyParts.length) ? await loadSparePartRows(refId) : [];
-        let ec = (preloaded && preloaded.ec !== undefined) ? preloaded.ec : null;
-        if (!ec) {
-            const pa = await gqlOne('entryCheckPostAuthorization', ENTRY_CHECK_QUERY, { refurbishmentId: refId });
-            ec = pa && pa.entryCheckPostAuthorization;
-        }
+        const pa = await gqlOne('entryCheckPostAuthorization', ENTRY_CHECK_QUERY, { refurbishmentId: refId });
+        const ec = pa && pa.entryCheckPostAuthorization;
         if (!ec || !ec.id) return { status: 'error', message: 'Post Authorization nicht verfügbar' };
-        if (!onlyParts) {
-            const notOrdered = collectNotOrderedFromEc(ec);
-            if (notOrdered.length) {
-                return { status: 'not_ordered', message: 'Teile nicht bestellt: ' + notOrdered.join(', '), notOrderedParts: notOrdered };
-            }
-        }
         const byEntity = new Map();
         const items = ec.items || [];
         for (let i = 0; i < items.length; i++) {
@@ -1232,7 +959,7 @@
         return null;
     }
 
-    async function waitForWerkstattPdf(timeout = 3500) {
+    async function waitForWerkstattPdf(timeout = 2000) {
         let passed = 0;
         while (passed < timeout) {
             if (abortMission) throw new Error('Abort');
@@ -1291,7 +1018,7 @@
     async function sucheUndOeffnePdf({ removeHudOnComplete = true, fireAndForget = false } = {}) {
         updateHUD('Suche Werkstattauftrag...', '#ffff00', true);
 
-        const pdf = await waitForWerkstattPdf(3500);
+        const pdf = await waitForWerkstattPdf(2000);
 
         if (pdf) {
             const pdfUrl = pdf.url || extractPdfUrl(pdf.element);
@@ -1337,46 +1064,29 @@
         }
     }
 
-    function postPayloadToWindowTree(win, payload, depth) {
-        if (!win || depth > 4) return;
-        try { win.postMessage(payload, '*'); } catch (e) {}
+    function postDoneToWindowTree(win, depth) {
+        if (!win || depth > 3) return;
+        try { win.postMessage({ type: 'arasaka_carol_done' }, '*'); } catch (e) {}
         try {
             for (let i = 0; i < win.frames.length; i++) {
-                postPayloadToWindowTree(win.frames[i], payload, depth + 1);
+                postDoneToWindowTree(win.frames[i], depth + 1);
             }
         } catch (e) {}
     }
 
-    function notifyWmsPayload(payload) {
-        const dispatchOnce = () => {
-            try {
-                if (window.opener && !window.opener.closed) {
-                    try { window.opener.postMessage(payload, '*'); } catch (e0) {}
-                    let root = window.opener;
-                    try { if (root.top) root = root.top; } catch (e1) {}
-                    postPayloadToWindowTree(root, payload, 0);
-                }
-            } catch (e) {}
-        };
-        dispatchOnce();
-        let sent = 1;
+    function notifyWmsDone() {
+        let sent = 0;
         const timer = setInterval(() => {
             sent++;
-            dispatchOnce();
+            try {
+                if (window.opener && !window.opener.closed) {
+                    let root = window.opener;
+                    try { if (root.top) root = root.top; } catch (e) {}
+                    postDoneToWindowTree(root, 0);
+                }
+            } catch (e) {}
             if (sent >= 8) clearInterval(timer);
         }, 300);
-    }
-
-    function makeWmsEventId(prefix, stockId) {
-        return prefix + '_' + (stockId || 'X') + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-    }
-
-    function notifyWmsDone(stockId) {
-        notifyWmsPayload({
-            type: 'arasaka_carol_done',
-            stockId: stockId || resolveStockIdFromUrl(),
-            eventId: makeWmsEventId('done', stockId)
-        });
     }
 
     function closeCarolTabLikeCtrlW() {
@@ -1453,73 +1163,26 @@
         return false;
     }
 
-    function finishAndCloseTab(stockId) {
+    function finishAndCloseTab() {
         sessionStorage.removeItem('arasaka_close_after_done');
-        notifyWmsDone(stockId);
+        notifyWmsDone();
         setTimeout(removeHUD, 1200);
         showCloseTabPrompt();
         setTimeout(closeCarolTabLikeCtrlW, 800);
     }
 
     async function startMacro(skipPrint = false) {
-        let partsOkSent = false;
-        let resolvedStockId = resolveStockIdFromUrl();
         try {
             hudLog = []; currentStep = 0;
             createHUD();
             updateHUD('Initialisiere...');
-
-            updateHUD('Prüfe Spare Parts…', '#00ffcc', true);
-            const check = await checkSparePartsForNotOrdered();
-            if (check.stockId) resolvedStockId = check.stockId;
-            if (abortMission) return;
-
-            if (check.notOrderedParts.length > 0) {
-                updateHUD('STOPP: ' + check.notOrderedParts.length + ' Teil(e) NICHT bestellt!', '#ff4444', true);
-                playDing('error');
-                if (launchedAsAuto) {
-                    notifyWmsPayload({
-                        type: 'arasaka_carol_not_ordered',
-                        eventId: makeWmsEventId('not_ordered', resolvedStockId),
-                        stockId: resolvedStockId,
-                        parts: check.notOrderedParts,
-                        count: check.notOrderedParts.length
-                    });
-                }
-                showNotOrderedWarning(check.notOrderedParts, resolvedStockId);
-                return;
-            }
-
-            partsOkSent = true;
-            if (launchedAsAuto) {
-                notifyWmsPayload({
-                    type: 'arasaka_carol_parts_ok',
-                    eventId: makeWmsEventId('parts_ok', resolvedStockId),
-                    stockId: resolvedStockId
-                });
-            }
 
             if (!skipPrint) {
                 await sucheUndOeffnePdf({ removeHudOnComplete: false, fireAndForget: true });
                 if (abortMission) return;
             }
 
-            const result = await deliveredViaApi((step) => updateHUD(step, '#00ffcc', true), null, { refId: check.refId, ec: check.ec });
-            if (result && result.status === 'not_ordered') {
-                updateHUD('STOPP: ' + (result.notOrderedParts ? result.notOrderedParts.length : 1) + ' Teil(e) NICHT bestellt!', '#ff4444', true);
-                playDing('error');
-                if (launchedAsAuto) {
-                    notifyWmsPayload({
-                        type: 'arasaka_carol_not_ordered',
-                        eventId: makeWmsEventId('not_ordered', resolvedStockId),
-                        stockId: resolvedStockId,
-                        parts: result.notOrderedParts || [],
-                        count: (result.notOrderedParts || []).length
-                    });
-                }
-                showNotOrderedWarning(result.notOrderedParts || [], resolvedStockId);
-                return;
-            }
+            const result = await deliveredViaApi((step) => updateHUD(step, '#00ffcc', true));
             if (!result || result.status !== 'ok') {
                 updateHUD((result && result.message) || 'Delivered fehlgeschlagen', '#ff4444', true);
                 playDing('error');
@@ -1534,26 +1197,17 @@
             }
             playDing('success');
             if (launchedAsAuto) {
-                finishAndCloseTab(resolvedStockId);
+                finishAndCloseTab();
             } else {
                 setTimeout(removeHUD, 5000);
             }
 
         } catch (e) {
             sessionStorage.removeItem('arasaka_close_after_done');
-            const errText = (e && e.message) ? e.message : String(e || 'Fehler');
-            if (launchedAsAuto && !partsOkSent) {
-                notifyWmsPayload({
-                    type: 'arasaka_carol_error',
-                    eventId: makeWmsEventId('err', resolvedStockId),
-                    stockId: resolvedStockId,
-                    message: errText
-                });
-            }
-            if (errText === 'Abort') {
+            if (e.message === 'Abort') {
                 updateHUD('ABBRUCH DURCH USER', '#ff4444');
             } else {
-                updateHUD(`SYSTEMFEHLER: ${errText}`, '#ff4444');
+                updateHUD(`SYSTEMFEHLER: ${e.message}`, '#ff4444');
             }
             playDing('error');
             setTimeout(removeHUD, 4000);
@@ -1568,7 +1222,7 @@
             isLocked = true;
             abortMission = false;
             startMacro(noPrint).finally(() => { isLocked = false; });
-        }, 800);
+        }, 1500);
     } else if (sessionStorage.getItem('arasaka_close_after_done') === '1') {
         isLocked = true;
         playDing('success');
