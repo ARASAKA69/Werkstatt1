@@ -174,6 +174,14 @@
           <span class="last-regal-badge-value" id="lastRegalBadgeValue">—</span>
           <span class="last-regal-badge-stock" id="lastRegalBadgeStock"></span>
         </button>
+        <button type="button" class="google-sync-badge is-checking" id="wmsGoogleSyncBadge" title="Google Sync Status — Klicken zum sofortigen Prüfen" onclick="checkGoogleSyncNow()">
+          <span class="google-sync-dot" aria-hidden="true"></span>
+          <span class="google-sync-meta">
+            <span class="google-sync-label">Google Sync</span>
+            <span class="google-sync-state" id="wmsGoogleSyncState">PRÜFE…</span>
+            <span class="google-sync-sub" id="wmsGoogleSyncSub">Verbinde…</span>
+          </span>
+        </button>
         <div class="topbar-cache-card" role="button" tabindex="0" title="Klicken, um Cache neu aufzubauen" onclick="if(window.wmsRebuildCache)window.wmsRebuildCache()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();if(window.wmsRebuildCache)window.wmsRebuildCache();}">
           <div class="topbar-cache-sub">
             <span class="cache-load-spinner" id="cacheLoadSpinner" hidden></span>

@@ -26,26 +26,46 @@
   var pendingReifenSizeSearch = "";
   var refurbCache = null;
   var refurbCacheLoading = false;
+  var refurbCacheQueued = false;
+  var refurbCacheOnDoneQueue = [];
+  var refurbCacheLastOkAt = 0;
+  var refurbLocalPatches = {};
   var refurbCacheReq = 0;
   var refurbCacheProgressTimer = null;
+  var menuPanelInitialPrefetchDone = false;
   var reifenDaPin = null;
   var lastEndedRegal = null;
   var refurbBackgroundTimer = null;
   var pzPartsCacheMap = null;
   var pzSearchIndex = null;
   var pzPartsCacheLoading = false;
+  var pzPartsCacheQueued = false;
+  var pzPartsCacheLastOkAt = 0;
   var aagLieferscheinCacheMap = null;
   var aagLieferscheinCacheLoading = false;
+  var aagLieferscheinCacheQueued = false;
+  var aagLieferscheinCacheLastOkAt = 0;
   var alfahOffenCacheMap = null;
   var alfahOffenCacheLoading = false;
+  var alfahOffenCacheQueued = false;
+  var alfahOffenCacheLastOkAt = 0;
   var alfahOffenShownForStock = '';
   var pendingAagReceipt = null;
   var pendingAagStock = '';
   var kommentarVerlaufCache = null;
   var kommentarVerlaufLoading = false;
+  var kommentarVerlaufQueued = false;
+  var kommentarVerlaufLastOkAt = 0;
+  var nbChooserCacheQueued = false;
+  var nbChooserCacheLastOkAt = 0;
   var REFURB_CACHE_POLL_MS = 75000;
   var SAVE_BG_TIMEOUT_MS = 90000;
-  var CAROL_BG_TIMEOUT_MS = 120000;
+  var CAROL_BG_TIMEOUT_MS = 95000;
+  var GOOGLE_SYNC_PING_MS = 25000;
+  var GOOGLE_SYNC_PING_TIMEOUT_MS = 18000;
+  var googleSyncPingBusy = false;
+  var googleSyncPingTimer = null;
+  var googleSyncState = { status: 'checking', lastOkAt: 0, lastFailAt: 0, lastLatencyMs: 0, consecutiveFailures: 0, lastError: '' };
   var saveKommentarRegalInflight = {};
   var carolMissionInflight = {};
   var shelfSelectIgnoreChange = false;
@@ -792,9 +812,9 @@
   }
 
   runWmsAppUpdateCheck();
-  setInterval(function() { runWmsAppUpdateCheck(); }, 45000);
+  setInterval(function() { if (!document.hidden) runWmsAppUpdateCheck(); }, 60000);
   document.addEventListener('visibilitychange', function() {
-    if (!document.hidden) runWmsAppUpdateCheck();
+    if (!document.hidden) setTimeout(function() { runWmsAppUpdateCheck(); }, 3500);
   });
 
   document.getElementById('searchInput').addEventListener('keypress', function(e) {
@@ -1331,7 +1351,12 @@
       || s.indexOf('temporarily') !== -1
       || s.indexOf('try again') !== -1
       || s.indexOf('service invoked too many times') !== -1
-      || s.indexOf('lockservice') !== -1;
+      || s.indexOf('lockservice') !== -1
+      || s.indexOf('exceeded') !== -1
+      || s.indexOf('network') !== -1
+      || s.indexOf('internal error') !== -1
+      || s.indexOf('unavailable') !== -1
+      || s.indexOf('script error') !== -1;
   }
 
   function runToastRetry(toast, retry) {
@@ -1340,57 +1365,104 @@
     var retryBtn = toast.querySelector('.wms-toast-retry');
     if (retryBtn) retryBtn.disabled = true;
     setToastLoading(toast, 'Speichere erneut…', retry.stockId || '');
+    var sid = normalizeStockIdJs(retry.stockId);
+    if (saveKommentarRegalInflight[sid] && saveKommentarRegalInflight[sid].timedOut) delete saveKommentarRegalInflight[sid];
+    if (carolMissionInflight[sid] && carolMissionInflight[sid].timedOut) delete carolMissionInflight[sid];
+    var t0 = Date.now();
+    var settled = false;
+    var retryTimer = setTimeout(function() {
+      if (settled) return;
+      recordGoogleSyncFail('Timeout bei erneutem Speichern', true);
+      setToastLoading(toast, 'Prüfe Sheet-Stand…', sid);
+      google.script.run
+        .withSuccessHandler(function(vRes) {
+          if (settled) return;
+          if (vRes && vRes.success && vRes.matches) {
+            settled = true;
+            recordGoogleSyncOk(Date.now() - t0, 'verify');
+            if (retry.kind === 'carol' || retry.kind === 'tagesliste') {
+              patchRefurbCacheRow(sid, retry.text != null ? retry.text : vRes.kommentar, 'Herausgegeben', 'Tagesliste');
+              if (normalizeStockIdJs(currentStock) === sid || !currentStock) {
+                resetWmsHudForNextOrder('✅ Im Sheet bestätigt: Auftrag auf Tagesliste gesetzt.');
+              }
+              finishToastRetryOk(toast, retry, { message: 'Im Sheet bestätigt: Auftrag auf Tagesliste gesetzt.', priorSnapshot: retry.priorSnapshot || null });
+            } else {
+              var savedR = retry.regal || vRes.regal || '';
+              if (retry.kind === 'kommentarRegal') patchRefurbCacheRow(sid, retry.text, 'Teilweise angeliefert', savedR);
+              applyToastSaveSideEffects(retry, { savedKommentar: retry.text != null ? retry.text : vRes.kommentar, savedRegal: savedR });
+              finishToastRetryOk(toast, retry, { message: 'Im Sheet bestätigt: Gespeichert.', priorSnapshot: retry.priorSnapshot || null });
+            }
+            return;
+          }
+          settled = true;
+          finishToastRetryFail(toast, retry, 'Timeout — bitte Google Sync oben prüfen und erneut versuchen.');
+        })
+        .withFailureHandler(function() {
+          if (settled) return;
+          settled = true;
+          finishToastRetryFail(toast, retry, 'Timeout — Google antwortet nicht.');
+        })
+        .verifyStockSaveState(sid, retry);
+    }, SAVE_BG_TIMEOUT_MS);
+
+    function clearRetryTimer() {
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    }
+
     var runner = google.script.run
       .withSuccessHandler(function(res) {
+        if (settled) {
+          if (res && res.success) {
+            recordGoogleSyncOk(Date.now() - t0, 'save');
+            finishToastRetryOk(toast, retry, res);
+          }
+          return;
+        }
+        settled = true;
+        clearRetryTimer();
+        recordGoogleSyncOk(Date.now() - t0, 'save');
         if (res && res.conflict) {
           toast._wmsBusy = false;
-          handleSaveConcurrencyConflict(res, retry.stockId, retry);
-          finishToastRetryFail(toast, retry, (res && res.message) || 'Konflikt');
+          var conflictInfo = applyConflictStateToHud(res, retry.stockId, retry);
+          setToastVisual(toast, 'err', '⚠️ Konflikt — ' + conflictInfo.stockId, conflictInfo.message);
+          toastRetryButton(toast, conflictInfo.nextRetry || retry);
+          wmsBeep('err');
           return;
         }
         if (res && res.success) {
           if (retry.kind === 'carol') {
-            var sid = normalizeStockIdJs(retry.stockId);
-            var snap = (res && res.priorSnapshot) || retry.priorSnapshot || null;
-            applyToastSaveSideEffects(retry, res);
-            setToastLoading(toast, 'Setze Tagesliste…', sid);
             var dymoResult = (retry.dymoPrinted || isAutoDymoOnOpen())
               ? { success: true, skipped: true, message: retry.dymoPrinted ? 'DYMO bereits gedruckt' : 'Auto DYMO schon beim Öffnen' }
               : sendDymoPrint({ silent: true, requireInitials: true, stockId: sid });
-            google.script.run
-              .withSuccessHandler(function(res2) {
-                if (res2 && res2.success) {
-                  var tagesRetry = {
-                    kind: 'tagesliste',
-                    stockId: sid,
-                    priorSnapshot: snap || (res2 && res2.priorSnapshot) || null
-                  };
-                  var regalShown = formatOldRegalDisplay(res2.oldRegal);
-                  if (/^regal\b/i.test(regalShown)) regalShown = regalShown.replace(/^regal\s*/i, '');
-                  var finalStatus = '✅ Kommentar gespeichert. Auftrag auf Tagesliste gesetzt.';
-                  if (dymoResult.skipped) finalStatus += ' DYMO übersprungen.';
-                  else if (dymoResult.success) finalStatus += ' DYMO Druck gesendet.';
-                  if (!dymoResult.success && !dymoResult.skipped) finalStatus += ' DYMO Fehler: ' + dymoResult.message;
-                  finalStatus += ' Regal ' + regalShown + '.';
-                  setStatus(finalStatus, '#56d364');
-                  applyToastSaveSideEffects(tagesRetry, res2);
-                  finishToastRetryOk(toast, tagesRetry, {
-                    message: finalStatus,
-                    priorSnapshot: tagesRetry.priorSnapshot
-                  });
-                  return;
-                }
-                var failMsg = (res2 && res2.message) ? res2.message : 'Unbekannter Fehler';
-                setStatus('❌ FEHLER: ' + failMsg, '#f85149');
-                finishToastRetryFail(toast, { kind: 'tagesliste', stockId: sid, priorSnapshot: snap }, failMsg);
-              })
-              .withFailureHandler(function(err2) {
-                var failMsg2 = err2 && err2.message ? err2.message : String(err2 || 'Serverfehler');
-                setStatus('❌ Serverfehler: ' + failMsg2, '#f85149');
-                finishToastRetryFail(toast, { kind: 'tagesliste', stockId: sid, priorSnapshot: snap }, failMsg2);
-              })
-              .triggerCarolMission(sid);
+            if (dymoResult && dymoResult.success && !dymoResult.skipped) retry.dymoPrinted = true;
+            if (res.oldRegal != null) rememberLastEndedRegal(res.oldRegal, sid);
+            patchRefurbCacheRow(sid, retry.text, 'Herausgegeben', 'Tagesliste');
+            handleVerlaufSaveSuccess(res);
+            var regalShown = formatOldRegalDisplay(res.oldRegal);
+            if (/^regal\b/i.test(regalShown)) regalShown = regalShown.replace(/^regal\s*/i, '');
+            var finalStatus = '✅ Kommentar gespeichert. Auftrag auf Tagesliste gesetzt.';
+            if (dymoResult.skipped) finalStatus += ' DYMO übersprungen.';
+            else if (dymoResult.success) finalStatus += ' DYMO Druck gesendet.';
+            if (!dymoResult.success && !dymoResult.skipped) finalStatus += ' DYMO Fehler: ' + dymoResult.message;
+            finalStatus += ' Regal ' + regalShown + '.';
+            setStatus(finalStatus, '#56d364');
+            loadRefurbishmentCache(true);
+            loadKommentarVerlaufCache(true);
+            if (normalizeStockIdJs(currentStock) === sid || !currentStock) {
+              resetWmsHudForNextOrder(finalStatus);
+            }
+            finishToastRetryOk(toast, retry, {
+              message: finalStatus,
+              priorSnapshot: (res && res.priorSnapshot) || retry.priorSnapshot || null
+            });
             return;
+          }
+          if (retry.kind === 'tagesliste') {
+            patchRefurbCacheRow(sid, undefined, 'Herausgegeben', 'Tagesliste');
+          } else if (retry.kind === 'kommentar') {
+            patchRefurbCacheRow(sid, retry.text, undefined, undefined);
+          } else if (retry.kind === 'einlagern') {
+            patchRefurbCacheRow(sid, undefined, undefined, retry.regal);
           }
           applyToastSaveSideEffects(retry, res);
           finishToastRetryOk(toast, retry, res);
@@ -1399,17 +1471,26 @@
         finishToastRetryFail(toast, retry, (res && res.message) || 'Unbekannter Fehler');
       })
       .withFailureHandler(function(err) {
-        finishToastRetryFail(toast, retry, err && err.message ? err.message : 'Serverfehler');
+        if (settled) return;
+        settled = true;
+        clearRetryTimer();
+        var msg = err && err.message ? err.message : 'Serverfehler';
+        recordGoogleSyncFail(msg, false);
+        finishToastRetryFail(toast, retry, msg);
       });
     if (retry.kind === 'kommentarRegal') {
       runner.saveKommentarUndRegal(retry.stockId, retry.text, retry.regal, retry.expectedKommentar, retry.expectedRegal, retry.source || '');
-    } else if (retry.kind === 'kommentar' || retry.kind === 'carol') {
-      runner.saveKommentar(retry.stockId, retry.text, retry.action || (retry.kind === 'carol' ? 'carol' : 'speichern'), retry.expectedKommentar, retry.expectedRegal, retry.source || '');
+    } else if (retry.kind === 'carol') {
+      runner.completeCarolOrder(retry.stockId, retry.text, retry.expectedKommentar, retry.expectedRegal, retry.source || '');
+    } else if (retry.kind === 'kommentar') {
+      runner.saveKommentar(retry.stockId, retry.text, retry.action || 'speichern', retry.expectedKommentar, retry.expectedRegal, retry.source || '');
     } else if (retry.kind === 'tagesliste') {
       runner.triggerCarolMission(retry.stockId);
     } else if (retry.kind === 'einlagern') {
       runner.einlagern(retry.stockId, retry.regal, retry.expectedKommentar, retry.expectedRegal);
     } else {
+      settled = true;
+      clearRetryTimer();
       finishToastRetryFail(toast, retry, 'Erneut speichern nicht möglich');
     }
   }
@@ -2200,7 +2281,7 @@
     }
   }
 
-  function handleSaveConcurrencyConflict(res, stockId, retry) {
+  function applyConflictStateToHud(res, stockId, retry) {
     var kommentar = String(res && res.currentKommentar != null ? res.currentKommentar : "");
     var regal = String(res && res.currentRegal != null ? res.currentRegal : "").trim();
     var sid = normalizeStockIdJs(stockId || currentStock);
@@ -2209,7 +2290,7 @@
       setCommentText(kommentar);
       applyShelfUiFromRegal(regal);
     }
-    patchRefurbCacheKommentarRegal(sid, kommentar, regal);
+    patchRefurbCacheRow(sid, kommentar, undefined, regal || undefined);
     var msg = (res && res.message) ||
       "Konflikt: Daten von Kollegen neu geladen – bitte prüfen, eigenen Kommentar ergänzen, erneut speichern.";
     setStatus("⚠️ " + msg, "#F27420");
@@ -2221,30 +2302,206 @@
         text: retry.text,
         regal: retry.regal,
         action: retry.action,
+        dymoPrinted: !!retry.dymoPrinted,
         source: retry.source || '',
         expectedKommentar: kommentar,
         expectedRegal: regal
       };
     }
+    return { stockId: sid, message: msg, nextRetry: nextRetry };
+  }
+
+  function handleSaveConcurrencyConflict(res, stockId, retry) {
+    var info = applyConflictStateToHud(res, stockId, retry);
     showStickyToast(
       "err",
-      "⚠️ Konflikt — " + sid,
-      msg,
-      nextRetry ? { retry: nextRetry } : null
+      "⚠️ Konflikt — " + info.stockId,
+      info.message,
+      info.nextRetry ? { retry: info.nextRetry } : null
     );
   }
 
-  function patchRefurbCacheKommentarRegal(stockId, text, regal) {
-    if (!refurbCache || !refurbCache.rows) return;
+  function patchRefurbCacheRow(stockId, text, status, regal, opts) {
+    opts = opts || {};
     var sid = normalizeStockIdJs(stockId);
     if (!sid) return;
+    if (!opts.skipTrack) {
+      var prev = refurbLocalPatches[sid] || {};
+      refurbLocalPatches[sid] = {
+        at: Date.now(),
+        text: text !== undefined ? text : prev.text,
+        status: status !== undefined ? status : prev.status,
+        regal: regal !== undefined ? regal : prev.regal
+      };
+    }
+    if (!refurbCache || !refurbCache.rows) return;
     for (var i = 0; i < refurbCache.rows.length; i++) {
       if (!cellMatchesStockIdJs(refurbCache.rows[i][0], sid)) continue;
-      refurbCache.rows[i][4] = text;
-      refurbCache.rows[i][5] = 'Teilweise angeliefert';
-      if (regal) refurbCache.rows[i][6] = regal;
+      if (text !== undefined) refurbCache.rows[i][4] = text;
+      if (status !== undefined) refurbCache.rows[i][5] = status;
+      if (regal !== undefined && regal !== '') refurbCache.rows[i][6] = regal;
       break;
     }
+  }
+
+  function clearRefurbLocalPatch(stockId) {
+    var sid = normalizeStockIdJs(stockId);
+    if (sid && refurbLocalPatches[sid]) delete refurbLocalPatches[sid];
+  }
+
+  function reapplyRecentRefurbPatches(reqStartedAt) {
+    var now = Date.now();
+    var keys = Object.keys(refurbLocalPatches);
+    for (var i = 0; i < keys.length; i++) {
+      var sid = keys[i];
+      var p = refurbLocalPatches[sid];
+      if (!p || (now - p.at) > 120000) {
+        delete refurbLocalPatches[sid];
+        continue;
+      }
+      if (p.at >= (reqStartedAt - 2000)) {
+        patchRefurbCacheRow(sid, p.text, p.status, p.regal, { skipTrack: true });
+      }
+    }
+  }
+
+  function patchRefurbCacheKommentarRegal(stockId, text, regal) {
+    patchRefurbCacheRow(stockId, text, 'Teilweise angeliefert', regal || undefined);
+  }
+
+  function hasAnySaveInflight() {
+    var k1 = Object.keys(saveKommentarRegalInflight);
+    for (var i = 0; i < k1.length; i++) {
+      if (saveKommentarRegalInflight[k1[i]] && !saveKommentarRegalInflight[k1[i]].timedOut) return true;
+    }
+    var k2 = Object.keys(carolMissionInflight);
+    for (var j = 0; j < k2.length; j++) {
+      if (carolMissionInflight[k2[j]] && !carolMissionInflight[k2[j]].timedOut) return true;
+    }
+    return false;
+  }
+
+  function formatSyncLatency(ms) {
+    var n = Number(ms || 0);
+    if (!isFinite(n) || n <= 0) return '—';
+    if (n < 1000) return Math.round(n) + 'ms';
+    return (n / 1000).toFixed(1) + 's';
+  }
+
+  function renderGoogleSyncBadge() {
+    var el = document.getElementById('wmsGoogleSyncBadge');
+    var stateEl = document.getElementById('wmsGoogleSyncState');
+    var subEl = document.getElementById('wmsGoogleSyncSub');
+    if (!el || !stateEl || !subEl) return;
+    el.classList.remove('is-ok', 'is-slow', 'is-down', 'is-checking');
+    var st = googleSyncState.status || 'checking';
+    var lat = formatSyncLatency(googleSyncState.lastLatencyMs);
+    var okTime = googleSyncState.lastOkAt
+      ? new Date(googleSyncState.lastOkAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Europe/Berlin' })
+      : '—';
+    if (st === 'ok') {
+      el.classList.add('is-ok');
+      stateEl.textContent = 'ONLINE';
+      subEl.textContent = lat + ' · WMS OK';
+      el.title = 'Google Sync aktiv (Antwortzeit ' + lat + ', zuletzt OK: ' + okTime + '). Klicken zum sofortigen Prüfen.';
+    } else if (st === 'slow') {
+      el.classList.add('is-slow');
+      stateEl.textContent = 'LANGSAM';
+      subEl.textContent = googleSyncState.lastError ? 'Verzögert · Prüfe' : (lat + ' · Geduld');
+      el.title = 'Google reagiert langsam (' + lat + (googleSyncState.lastError ? ', ' + googleSyncState.lastError : '') + ', zuletzt OK: ' + okTime + '). Klicken zum sofortigen Prüfen.';
+    } else if (st === 'down') {
+      el.classList.add('is-down');
+      stateEl.textContent = 'STÖRUNG';
+      subEl.textContent = 'Manuell arbeiten!';
+      el.title = 'Google Sync gestört (' + (googleSyncState.lastError || 'keine Antwort') + ', zuletzt OK: ' + okTime + '). Bitte manuell im Sheet arbeiten — Klicken zum erneuten Prüfen.';
+    } else {
+      el.classList.add('is-checking');
+      stateEl.textContent = 'PRÜFE…';
+      subEl.textContent = 'Teste Sheet…';
+      el.title = 'Prüfe Google Sync Verbindung…';
+    }
+  }
+
+  function recordGoogleSyncOk(ms, source) {
+    var elapsed = Math.max(1, Number(ms || 0));
+    googleSyncState.consecutiveFailures = 0;
+    googleSyncState.lastOkAt = Date.now();
+    googleSyncState.lastLatencyMs = elapsed;
+    googleSyncState.lastError = '';
+    var slowThreshold = source === 'ping' ? 4500 : 12000;
+    googleSyncState.status = elapsed >= slowThreshold ? 'slow' : 'ok';
+    renderGoogleSyncBadge();
+  }
+
+  function recordGoogleSyncFail(reason, isHardFail) {
+    googleSyncState.consecutiveFailures = (googleSyncState.consecutiveFailures || 0) + 1;
+    googleSyncState.lastFailAt = Date.now();
+    googleSyncState.lastError = String(reason || 'Serverfehler');
+    if (isHardFail || googleSyncState.consecutiveFailures >= 2) {
+      googleSyncState.status = 'down';
+    } else {
+      googleSyncState.status = 'slow';
+    }
+    renderGoogleSyncBadge();
+  }
+
+  function runGoogleSyncPing(forceFresh) {
+    if (googleSyncPingBusy) return;
+    if (!forceFresh && document.hidden) return;
+    if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+    googleSyncPingBusy = true;
+    if (forceFresh) {
+      googleSyncState.status = 'checking';
+      renderGoogleSyncBadge();
+    }
+    var t0 = Date.now();
+    var done = false;
+    var pingTimer = setTimeout(function() {
+      if (done) return;
+      done = true;
+      googleSyncPingBusy = false;
+      googleSyncState.lastLatencyMs = Date.now() - t0;
+      recordGoogleSyncFail('Ping-Timeout (>18s)', true);
+    }, GOOGLE_SYNC_PING_TIMEOUT_MS);
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (done) return;
+        done = true;
+        clearTimeout(pingTimer);
+        googleSyncPingBusy = false;
+        var elapsed = Date.now() - t0;
+        if (res && res.ok) {
+          var shownMs = Math.max(Number(res.sheetMs || 0), elapsed);
+          recordGoogleSyncOk(shownMs, 'ping');
+        } else {
+          googleSyncState.lastLatencyMs = elapsed;
+          recordGoogleSyncFail((res && res.message) || 'Sheet nicht erreichbar', true);
+        }
+      })
+      .withFailureHandler(function(err) {
+        if (done) return;
+        done = true;
+        clearTimeout(pingTimer);
+        googleSyncPingBusy = false;
+        googleSyncState.lastLatencyMs = Date.now() - t0;
+        recordGoogleSyncFail(err && err.message ? err.message : 'Serverfehler', true);
+      })
+      .pingGoogleSync(!!forceFresh);
+  }
+
+  function checkGoogleSyncNow() {
+    runGoogleSyncPing(true);
+  }
+
+  function startGoogleSyncMonitor() {
+    renderGoogleSyncBadge();
+    setTimeout(function() { runGoogleSyncPing(false); }, 2200);
+    if (googleSyncPingTimer) clearInterval(googleSyncPingTimer);
+    googleSyncPingTimer = setInterval(function() {
+      if (document.hidden) return;
+      runGoogleSyncPing(false);
+    }, GOOGLE_SYNC_PING_MS);
   }
 
   function applyLocalSaveUiIfCurrent(stockId, regal) {
@@ -3551,20 +3808,32 @@
   }
 
   function loadNbChooserCache(force) {
-    if(nbKomplettBusy) return;
-    if(nbChooserCacheLoading && !force) return;
-    if(nbChooserCacheReady && !force) return;
+    if (nbKomplettBusy) return;
+    if (nbChooserCacheLoading) {
+      if (force) nbChooserCacheQueued = true;
+      return;
+    }
+    if (nbChooserCacheReady && !force && (Date.now() - nbChooserCacheLastOkAt) < 60000) return;
     var req = ++nbChooserCacheReq;
     var wantKomplett = !!nbShowKomplett;
     nbChooserCacheLoading = true;
+    nbChooserCacheQueued = false;
     google.script.run.withSuccessHandler(function(res) {
       if (req !== nbChooserCacheReq) return;
       nbChooserCacheLoading = false;
       if (nbKomplettBusy || wantKomplett !== !!nbShowKomplett) return;
-      if(res && res.success) applyNbCachePayload(res);
+      if (res && res.success) {
+        nbChooserCacheLastOkAt = Date.now();
+        applyNbCachePayload(res);
+      }
+      if (nbChooserCacheQueued) {
+        nbChooserCacheQueued = false;
+        loadNbChooserCache(true);
+      }
     }).withFailureHandler(function() {
       if (req !== nbChooserCacheReq) return;
       nbChooserCacheLoading = false;
+      nbChooserCacheQueued = false;
     }).getNachbestellungen(wantKomplett);
   }
 
@@ -4903,39 +5172,67 @@
   }
 
   function loadPzPartsCache(force, onDone) {
-    if (pzPartsCacheLoading && !force) {
+    if (pzPartsCacheLoading) {
+      if (force) pzPartsCacheQueued = true;
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    if (!force && pzPartsCacheMap && (Date.now() - pzPartsCacheLastOkAt) < 60000) {
       if (typeof onDone === 'function') onDone();
       return;
     }
     pzPartsCacheLoading = true;
+    pzPartsCacheQueued = false;
     google.script.run
       .withSuccessHandler(function(res) {
         pzPartsCacheLoading = false;
-        if (res && res.success && res.byStock) pzPartsCacheMap = res.byStock;
+        if (res && res.success && res.byStock) {
+          pzPartsCacheMap = res.byStock;
+          pzPartsCacheLastOkAt = Date.now();
+        }
         if (res && res.success && res.searchIndex) pzSearchIndex = res.searchIndex;
         if (typeof onDone === 'function') onDone();
+        if (pzPartsCacheQueued) {
+          pzPartsCacheQueued = false;
+          loadPzPartsCache(true);
+        }
       })
       .withFailureHandler(function() {
         pzPartsCacheLoading = false;
+        pzPartsCacheQueued = false;
         if (typeof onDone === 'function') onDone();
       })
       .getPackzettelPartsCache();
   }
 
   function loadAagLieferscheinCache(force, onDone) {
-    if (aagLieferscheinCacheLoading && !force) {
+    if (aagLieferscheinCacheLoading) {
+      if (force) aagLieferscheinCacheQueued = true;
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    if (!force && aagLieferscheinCacheMap && (Date.now() - aagLieferscheinCacheLastOkAt) < 60000) {
       if (typeof onDone === 'function') onDone();
       return;
     }
     aagLieferscheinCacheLoading = true;
+    aagLieferscheinCacheQueued = false;
     google.script.run
       .withSuccessHandler(function(res) {
         aagLieferscheinCacheLoading = false;
-        if (res && res.success && res.byLs) aagLieferscheinCacheMap = res.byLs;
+        if (res && res.success && res.byLs) {
+          aagLieferscheinCacheMap = res.byLs;
+          aagLieferscheinCacheLastOkAt = Date.now();
+        }
         if (typeof onDone === 'function') onDone();
+        if (aagLieferscheinCacheQueued) {
+          aagLieferscheinCacheQueued = false;
+          loadAagLieferscheinCache(true);
+        }
       })
       .withFailureHandler(function() {
         aagLieferscheinCacheLoading = false;
+        aagLieferscheinCacheQueued = false;
         if (typeof onDone === 'function') onDone();
       })
       .getAagLieferscheinCache();
@@ -4948,16 +5245,23 @@
   }
 
   function loadAlfahOffenCache(force, onDone) {
-    if (alfahOffenCacheLoading && !force) {
+    if (alfahOffenCacheLoading) {
+      if (force) alfahOffenCacheQueued = true;
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    if (!force && alfahOffenCacheMap && (Date.now() - alfahOffenCacheLastOkAt) < 60000) {
       if (typeof onDone === 'function') onDone();
       return;
     }
     alfahOffenCacheLoading = true;
+    alfahOffenCacheQueued = false;
     google.script.run
       .withSuccessHandler(function(res) {
         alfahOffenCacheLoading = false;
         if (res && res.success && res.byStock) {
           alfahOffenCacheMap = res.byStock;
+          alfahOffenCacheLastOkAt = Date.now();
           var curSid = normalizeStockIdJs(currentStock);
           if (curSid) {
             var shouldOpen = alfahOffenShownForStock !== curSid;
@@ -4965,9 +5269,14 @@
           }
         }
         if (typeof onDone === 'function') onDone();
+        if (alfahOffenCacheQueued) {
+          alfahOffenCacheQueued = false;
+          loadAlfahOffenCache(true);
+        }
       })
       .withFailureHandler(function() {
         alfahOffenCacheLoading = false;
+        alfahOffenCacheQueued = false;
         if (typeof onDone === 'function') onDone();
       })
       .getAlfahOffenCache();
@@ -9226,52 +9535,84 @@
   }
 
   function scheduleMenuPanelPrefetch() {
-    setTimeout(prefetchMenuPanelCaches, 400);
+    if (menuPanelInitialPrefetchDone) return;
+    menuPanelInitialPrefetchDone = true;
+    setTimeout(prefetchMenuPanelCaches, 1200);
+  }
+
+  function drainRefurbCacheCallbacks() {
+    var list = refurbCacheOnDoneQueue.slice();
+    refurbCacheOnDoneQueue = [];
+    for (var i = 0; i < list.length; i++) {
+      try { list[i](); } catch (e) {}
+    }
   }
 
   function loadRefurbishmentCache(force, onDone) {
-    if (refurbCacheLoading && !force) {
-      if (typeof onDone === 'function') onDone();
+    if (typeof onDone === 'function') refurbCacheOnDoneQueue.push(onDone);
+    if (refurbCacheLoading) {
+      if (force) refurbCacheQueued = true;
+      return;
+    }
+    if (!force && refurbCache && (Date.now() - refurbCacheLastOkAt) < 25000) {
+      drainRefurbCacheCallbacks();
       return;
     }
     var req = ++refurbCacheReq;
+    var reqStartedAt = Date.now();
     var showLoadUi = !refurbCache;
     refurbCacheLoading = true;
-    loadNbChooserCache(true);
-    loadAlfahOffenCache(true);
+    refurbCacheQueued = false;
+    if (!nbChooserCacheReady || (Date.now() - nbChooserCacheLastOkAt) >= 70000) {
+      setTimeout(function() { loadNbChooserCache(false); }, 600);
+    }
+    if (!alfahOffenCacheMap || (Date.now() - alfahOffenCacheLastOkAt) >= 70000) {
+      setTimeout(function() { loadAlfahOffenCache(false); }, 1200);
+    }
     if (showLoadUi) startRefurbCacheProgressUi();
     google.script.run
       .withSuccessHandler(function(res) {
         if (req !== refurbCacheReq) return;
         refurbCacheLoading = false;
+        var elapsed = Date.now() - reqStartedAt;
         var ok = !!(res && res.success);
         if (ok) {
           refurbCache = res;
+          refurbCacheLastOkAt = Date.now();
+          reapplyRecentRefurbPatches(reqStartedAt);
           applyReifenDaPinToCache();
+          recordGoogleSyncOk(elapsed, 'cache');
+        } else {
+          recordGoogleSyncFail((res && res.message) || 'Cache-Fehler', false);
+        }
+        function afterDone() {
+          updateRefurbCacheHud(ok);
+          drainRefurbCacheCallbacks();
+          if (ok) scheduleMenuPanelPrefetch();
+          if (refurbCacheQueued) {
+            refurbCacheQueued = false;
+            setTimeout(function() { loadRefurbishmentCache(true); }, 300);
+          }
         }
         if (showLoadUi) {
-          finishRefurbCacheProgressUi(ok, function() {
-            updateRefurbCacheHud(ok);
-            if (typeof onDone === 'function') onDone();
-            if (ok) scheduleMenuPanelPrefetch();
-          });
+          finishRefurbCacheProgressUi(ok, afterDone);
         } else {
-          updateRefurbCacheHud(ok);
-          if (typeof onDone === 'function') onDone();
-          if (ok) scheduleMenuPanelPrefetch();
+          afterDone();
         }
       })
-      .withFailureHandler(function() {
+      .withFailureHandler(function(err) {
         if (req !== refurbCacheReq) return;
         refurbCacheLoading = false;
+        refurbCacheQueued = false;
+        recordGoogleSyncFail(err && err.message ? err.message : 'Cache Serverfehler', false);
         if (showLoadUi) {
           finishRefurbCacheProgressUi(false, function() {
             updateRefurbCacheHud(false);
-            if (typeof onDone === 'function') onDone();
+            drainRefurbCacheCallbacks();
           });
         } else {
           updateRefurbCacheHud(false);
-          if (typeof onDone === 'function') onDone();
+          drainRefurbCacheCallbacks();
         }
       })
       .getRefurbishmentCachePayload();
@@ -9280,25 +9621,42 @@
   function startRefurbishmentBackgroundRefresh() {
     if (refurbBackgroundTimer) clearInterval(refurbBackgroundTimer);
     refurbBackgroundTimer = setInterval(function() {
+      if (document.hidden || hasAnySaveInflight()) return;
       loadRefurbishmentCache(true);
-      loadKommentarVerlaufCache(true);
+      setTimeout(function() {
+        if (!document.hidden && !hasAnySaveInflight()) loadKommentarVerlaufCache(false);
+      }, 2200);
     }, REFURB_CACHE_POLL_MS);
   }
 
   function loadKommentarVerlaufCache(force, onDone) {
-    if (kommentarVerlaufLoading && !force) {
+    if (kommentarVerlaufLoading) {
+      if (force) kommentarVerlaufQueued = true;
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    if (!force && kommentarVerlaufCache && (Date.now() - kommentarVerlaufLastOkAt) < 60000) {
       if (typeof onDone === 'function') onDone();
       return;
     }
     kommentarVerlaufLoading = true;
+    kommentarVerlaufQueued = false;
     google.script.run
       .withSuccessHandler(function(res) {
         kommentarVerlaufLoading = false;
-        if (res && res.success) kommentarVerlaufCache = res;
+        if (res && res.success) {
+          kommentarVerlaufCache = res;
+          kommentarVerlaufLastOkAt = Date.now();
+        }
         if (typeof onDone === 'function') onDone();
+        if (kommentarVerlaufQueued) {
+          kommentarVerlaufQueued = false;
+          loadKommentarVerlaufCache(true);
+        }
       })
       .withFailureHandler(function() {
         kommentarVerlaufLoading = false;
+        kommentarVerlaufQueued = false;
         if (typeof onDone === 'function') onDone();
       })
       .getKommentarVerlaufCachePayload();
@@ -9838,11 +10196,18 @@
 
   function wmsInflightSaveMatchesHud() {
     var sid = normalizeStockIdJs(currentStock);
-    var job = sid ? saveKommentarRegalInflight[sid] : null;
-    if (!job || job.text == null) return false;
-    var sel = document.getElementById('shelfSelect');
-    var regal = wmsRegalComparable(sel ? sel.value : '');
-    return !wmsCommentDirty(getCommentText(), job.text) && regal === wmsRegalComparable(job.regal);
+    if (!sid) return false;
+    var job = saveKommentarRegalInflight[sid];
+    if (job && !job.timedOut && job.text != null) {
+      var sel = document.getElementById('shelfSelect');
+      var regal = wmsRegalComparable(sel ? sel.value : '');
+      if (!wmsCommentDirty(getCommentText(), job.text) && regal === wmsRegalComparable(job.regal)) return true;
+    }
+    var carolJob = carolMissionInflight[sid];
+    if (carolJob && !carolJob.timedOut && carolJob.text != null) {
+      if (!wmsCommentDirty(getCommentText(), carolJob.text)) return true;
+    }
+    return false;
   }
 
   function formatUnsavedRegalLabel(raw) {
@@ -10020,36 +10385,75 @@
     }
     var expectedKommentar = baselineKommentar;
     var expectedRegal = baselineRegal;
+    var saveSource = currentWmsSource || '';
     setStatus("Speichere Kommentar...", "#F27420");
     toggleUI(false);
     setHudBusy(true, 'Speichere Kommentar…');
-    google.script.run.withSuccessHandler(function(res) {
-      setHudBusy(false);
-      toggleUI(true);
-      if (res && res.conflict) {
-        handleSaveConcurrencyConflict(res, stockId, {
-          kind: 'kommentar',
-          text: text,
-          action: 'speichern',
-          source: currentWmsSource || ''
-        });
-        return;
-      }
-      setStatus(res && res.success ? "✅ " + res.message : "❌ " + ((res && res.message) || "Unbekannter Fehler"), res && res.success ? "#56d364" : "#f85149");
-      if (res && res.success) {
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          setBaselines(text, expectedRegal);
+
+    function runSaveKommAttempt(attempt) {
+      var t0 = Date.now();
+      google.script.run.withSuccessHandler(function(res) {
+        recordGoogleSyncOk(Date.now() - t0, 'save');
+        if (res && res.conflict) {
+          setHudBusy(false);
+          toggleUI(true);
+          handleSaveConcurrencyConflict(res, stockId, {
+            kind: 'kommentar',
+            text: text,
+            action: 'speichern',
+            source: saveSource
+          });
+          return;
         }
-        handleVerlaufSaveSuccess(res);
-        loadRefurbishmentCache(true);
-        loadKommentarVerlaufCache(true);
-        showStickyToast('ok', '✅ Kommentar gespeichert — ' + stockId, res.message || 'Gespeichert.', {
-          stockId: stockId,
-          priorSnapshot: res.priorSnapshot || null
-        });
-      } else {
-        var kommErr = (res && res.message) || 'Unbekannter Fehler';
-        showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, kommErr, {
+        if (res && res.success) {
+          setHudBusy(false);
+          toggleUI(true);
+          setStatus("✅ " + res.message, "#56d364");
+          if (normalizeStockIdJs(currentStock) === stockId) {
+            setBaselines(text, expectedRegal);
+          }
+          patchRefurbCacheRow(stockId, text, undefined, undefined);
+          handleVerlaufSaveSuccess(res);
+          loadRefurbishmentCache(true);
+          loadKommentarVerlaufCache(true);
+          showStickyToast('ok', '✅ Kommentar gespeichert — ' + stockId, res.message || 'Gespeichert.', {
+            stockId: stockId,
+            priorSnapshot: res.priorSnapshot || null
+          });
+        } else {
+          var kommErr = (res && res.message) || 'Unbekannter Fehler';
+          if (attempt < 1 && isTransientSaveErrorMsg(kommErr)) {
+            setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern…", "#F27420");
+            setTimeout(function() { runSaveKommAttempt(attempt + 1); }, 1800);
+            return;
+          }
+          setHudBusy(false);
+          toggleUI(true);
+          setStatus("❌ " + kommErr, "#f85149");
+          showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, kommErr, {
+            retry: {
+              kind: 'kommentar',
+              stockId: stockId,
+              text: text,
+              action: 'speichern',
+              expectedKommentar: expectedKommentar,
+              expectedRegal: expectedRegal,
+              source: saveSource
+            }
+          });
+        }
+      }).withFailureHandler(function(err) {
+        var kommFail = err && err.message ? err.message : String(err || 'Serverfehler');
+        recordGoogleSyncFail(kommFail, false);
+        if (attempt < 1) {
+          setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern…", "#F27420");
+          setTimeout(function() { runSaveKommAttempt(attempt + 1); }, 1800);
+          return;
+        }
+        setStatus("❌ Fehler: " + kommFail, "#f85149");
+        setHudBusy(false);
+        toggleUI(true);
+        showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, kommFail, {
           retry: {
             kind: 'kommentar',
             stockId: stockId,
@@ -10057,27 +10461,13 @@
             action: 'speichern',
             expectedKommentar: expectedKommentar,
             expectedRegal: expectedRegal,
-            source: currentWmsSource || ''
+            source: saveSource
           }
         });
-      }
-    }).withFailureHandler(function(err) {
-      var kommFail = err && err.message ? err.message : String(err || 'Serverfehler');
-      setStatus("❌ Fehler: " + kommFail, "#f85149");
-      setHudBusy(false);
-      toggleUI(true);
-      showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, kommFail, {
-        retry: {
-          kind: 'kommentar',
-          stockId: stockId,
-          text: text,
-          action: 'speichern',
-          expectedKommentar: expectedKommentar,
-          expectedRegal: expectedRegal,
-          source: currentWmsSource || ''
-        }
-      });
-    }).saveKommentar(stockId, text, "speichern", expectedKommentar, expectedRegal, currentWmsSource);
+      }).saveKommentar(stockId, text, "speichern", expectedKommentar, expectedRegal, saveSource);
+    }
+
+    runSaveKommAttempt(0);
   }
 
   commentEditor.addEventListener('keydown', function(e) {
@@ -10145,12 +10535,16 @@
       return;
     }
     if (saveKommentarRegalInflight[stockId]) {
-      setStatus("⏳ Speichern für " + stockId + " läuft bereits im Hintergrund…", "#F27420");
-      done(false);
-      return;
+      if (!saveKommentarRegalInflight[stockId].timedOut) {
+        setStatus("⏳ Speichern für " + stockId + " läuft bereits im Hintergrund…", "#F27420");
+        done(false);
+        return;
+      }
+      delete saveKommentarRegalInflight[stockId];
     }
 
     var token = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
+    var saveSource = currentWmsSource || '';
     var carolParts = peekPzCarolParts(stockId);
     var carolAction = '';
     var carolWin = null;
@@ -10166,105 +10560,204 @@
       focusSearchBar({ select: true, delay: 60 });
     }
 
-    var timerId = setTimeout(function() {
-      if (!finishSaveKommentarRegalJob(stockId, token)) return;
-      carolAction = 'partial-abort';
-      signalCarolPartial(carolWin, 'partial-abort');
-      closeCarolPartial(carolWin);
-      setStatus("⚠️ Speichern unklar / Timeout – " + stockId, "#f85149");
-      showStickyToast(
-        'err',
-        'Speichern unklar / Timeout',
-        stockId + ' — Bitte neu öffnen und erneut speichern.',
-        { retry: retrySave }
-      );
-      done(false);
-    }, SAVE_BG_TIMEOUT_MS);
+    var doneCalled = false;
+    function doneOnce(ok) {
+      if (doneCalled) return;
+      doneCalled = true;
+      done(ok);
+    }
 
-    saveKommentarRegalInflight[stockId] = { token: token, timerId: timerId, text: text, regal: regal };
-
-    google.script.run.withSuccessHandler(function(res) {
-      if (!finishSaveKommentarRegalJob(stockId, token)) return;
-      if (res && res.conflict) {
+    function resolveRegalSaveSuccess(res, wasReconciled) {
+      var job = saveKommentarRegalInflight[stockId];
+      if (!job || job.token !== token) return;
+      var timeoutToast = job.timeoutToast || null;
+      finishSaveKommentarRegalJob(stockId, token);
+      var savedRegal = regal || expectedRegal;
+      if (res && res.savedRegal != null && String(res.savedRegal).trim() !== "") {
+        savedRegal = String(res.savedRegal).trim();
+      } else if (!regal) {
+        savedRegal = expectedRegal;
+      }
+      if (normalizeStockIdJs(currentStock) === stockId) {
+        setBaselines(text, savedRegal);
+        if (!wmsMainHudDirty()) closeUnsavedLoadOverlay();
+      }
+      if (res) handleVerlaufSaveSuccess(res);
+      patchRefurbCacheKommentarRegal(stockId, text, savedRegal);
+      applyLocalSaveUiIfCurrent(stockId, savedRegal);
+      if (normalizeStockIdJs(currentStock) === stockId) {
+        var selOk = document.getElementById('shelfSelect');
+        if (selOk && savedRegal) selOk.dataset.serverRegal = savedRegal;
+      }
+      loadRefurbishmentCache(true);
+      loadKommentarVerlaufCache(true);
+      var okMsg = (res && res.message) || (wasReconciled ? 'Im Sheet bestätigt: Kommentar und Regal gespeichert.' : 'Gespeichert.');
+      if (timeoutToast && timeoutToast.parentNode) {
+        finishToastRetryOk(timeoutToast, retrySave, {
+          message: okMsg,
+          priorSnapshot: (res && res.priorSnapshot) || null
+        });
+      } else if (!savedRegal) {
+        setStatus("✅ " + okMsg + " ⚠️ Kein Regal vergeben!", "#F27420");
+        showStickyToast(
+          'ok',
+          '✅ Kommentar gespeichert — ' + stockId,
+          okMsg + ' ⚠️ Kein Regal vergeben!',
+          { stockId: stockId, priorSnapshot: (res && res.priorSnapshot) || null }
+        );
+      } else {
+        setStatus("✅ " + okMsg, "#56d364");
+        showStickyToast(
+          'ok',
+          '✅ Kommentar + Regal gespeichert — ' + stockId,
+          okMsg,
+          { stockId: stockId, priorSnapshot: (res && res.priorSnapshot) || null }
+        );
+      }
+      var deliveredParts = peekPzCarolParts(stockId);
+      if (deliveredParts.length && carolWin && !carolWin.closed) {
+        carolAction = 'partial-go';
+        signalCarolPartial(carolWin, 'partial-go');
+        takePzCarolParts(stockId);
+        setStatus('Carol setzt ' + deliveredParts.length + ' ausgewählte Teile auf Delivered…', '#3FA0DB');
+      } else if (carolWin && !carolWin.closed) {
         carolAction = 'partial-abort';
         signalCarolPartial(carolWin, 'partial-abort');
         closeCarolPartial(carolWin);
-        handleSaveConcurrencyConflict(res, stockId, retrySave);
-        done(false);
-        return;
+      } else if (deliveredParts.length) {
+        setStatus('Gespeichert. Carol-Popup war blockiert — erneut speichern setzt die ausgewählten Teile auf Delivered.', '#F27420');
       }
-      if (res && res.success) {
-        var savedRegal = regal || expectedRegal;
-        if (res.savedRegal != null && String(res.savedRegal).trim() !== "") {
-          savedRegal = String(res.savedRegal).trim();
-        } else if (!regal) {
-          savedRegal = expectedRegal;
-        }
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          setBaselines(text, savedRegal);
-          if (!wmsMainHudDirty()) closeUnsavedLoadOverlay();
-        }
-        handleVerlaufSaveSuccess(res);
-        patchRefurbCacheKommentarRegal(stockId, text, savedRegal);
-        applyLocalSaveUiIfCurrent(stockId, savedRegal);
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          var selOk = document.getElementById('shelfSelect');
-          if (selOk && savedRegal) selOk.dataset.serverRegal = savedRegal;
-        }
-        loadRefurbishmentCache(true);
-        loadKommentarVerlaufCache(true);
-        if (!savedRegal) {
-          setStatus("✅ " + res.message + " ⚠️ Kein Regal vergeben!", "#F27420");
-          showStickyToast(
-            'ok',
-            '✅ Kommentar gespeichert — ' + stockId,
-            (res.message || 'Gespeichert.') + ' ⚠️ Kein Regal vergeben!',
-            { stockId: stockId, priorSnapshot: res.priorSnapshot || null }
-          );
-        } else {
-          setStatus("✅ " + res.message, "#56d364");
-          showStickyToast(
-            'ok',
-            '✅ Kommentar + Regal gespeichert — ' + stockId,
-            res.message || 'Gespeichert.',
-            { stockId: stockId, priorSnapshot: res.priorSnapshot || null }
-          );
-        }
-        var deliveredParts = peekPzCarolParts(stockId);
-        if (deliveredParts.length && carolWin && !carolWin.closed) {
-          carolAction = 'partial-go';
-          signalCarolPartial(carolWin, 'partial-go');
-          takePzCarolParts(stockId);
-          setStatus('Carol setzt ' + deliveredParts.length + ' ausgewählte Teile auf Delivered…', '#3FA0DB');
-        } else if (carolWin && !carolWin.closed) {
+      doneOnce(true);
+    }
+
+    var timerId = setTimeout(function() {
+      var job = saveKommentarRegalInflight[stockId];
+      if (!job || job.token !== token) return;
+      job.timedOut = true;
+      job.timerId = null;
+      recordGoogleSyncFail('Timeout beim Speichern (' + stockId + ')', true);
+      carolAction = 'partial-abort';
+      signalCarolPartial(carolWin, 'partial-abort');
+      closeCarolPartial(carolWin);
+      setStatus("⚠️ Speichern unklar / Timeout – prüfe Sheet für " + stockId + "…", "#f85149");
+      job.timeoutToast = showStickyToast(
+        'err',
+        'Speichern unklar / Timeout',
+        stockId + ' — Prüfe Sheet-Stand… (falls nötig erneut speichern)',
+        { retry: retrySave }
+      );
+      doneOnce(false);
+      google.script.run
+        .withSuccessHandler(function(vRes) {
+          var liveJob = saveKommentarRegalInflight[stockId];
+          if (!liveJob || liveJob.token !== token) return;
+          if (vRes && vRes.success && vRes.matches) {
+            recordGoogleSyncOk(500, 'verify');
+            resolveRegalSaveSuccess({
+              success: true,
+              savedRegal: vRes.regal || regal,
+              message: 'Im Sheet bestätigt: Kommentar und Regal gespeichert.'
+            }, true);
+            return;
+          }
+          if (liveJob.timeoutToast && liveJob.timeoutToast.parentNode) {
+            setToastVisual(liveJob.timeoutToast, 'err', 'Speichern unklar / Timeout', stockId + ' — Im Sheet noch nicht angekommen. Bitte erneut speichern.');
+          }
+        })
+        .withFailureHandler(function() {
+          var liveJob = saveKommentarRegalInflight[stockId];
+          if (!liveJob || liveJob.token !== token) return;
+          if (liveJob.timeoutToast && liveJob.timeoutToast.parentNode) {
+            setToastVisual(liveJob.timeoutToast, 'err', 'Speichern unklar / Timeout', stockId + ' — Bitte Google Sync oben prüfen und erneut speichern.');
+          }
+        })
+        .verifyStockSaveState(stockId, { kind: 'kommentarRegal', text: text, regal: regal });
+    }, SAVE_BG_TIMEOUT_MS);
+
+    saveKommentarRegalInflight[stockId] = { token: token, timerId: timerId, text: text, regal: regal, timedOut: false, timeoutToast: null };
+
+    function runRegalSaveAttempt(attempt) {
+      var t0 = Date.now();
+      google.script.run.withSuccessHandler(function(res) {
+        var job = saveKommentarRegalInflight[stockId];
+        if (!job || job.token !== token) return;
+        recordGoogleSyncOk(Date.now() - t0, 'save');
+        if (res && res.conflict) {
+          var tToastC = job.timeoutToast;
+          finishSaveKommentarRegalJob(stockId, token);
           carolAction = 'partial-abort';
           signalCarolPartial(carolWin, 'partial-abort');
           closeCarolPartial(carolWin);
-        } else if (deliveredParts.length) {
-          setStatus('Gespeichert. Carol-Popup war blockiert — erneut speichern setzt die ausgewählten Teile auf Delivered.', '#F27420');
+          if (tToastC && tToastC.parentNode) {
+            var cInfo = applyConflictStateToHud(res, stockId, retrySave);
+            setToastVisual(tToastC, 'err', '⚠️ Konflikt — ' + cInfo.stockId, cInfo.message);
+            toastRetryButton(tToastC, cInfo.nextRetry || retrySave);
+          } else {
+            handleSaveConcurrencyConflict(res, stockId, retrySave);
+          }
+          doneOnce(false);
+          return;
         }
-        done(true);
-      } else {
+        if (res && res.success) {
+          resolveRegalSaveSuccess(res, false);
+          return;
+        }
+        var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
+        if (!job.timedOut && attempt < 2 && isTransientSaveErrorMsg(errMsg)) {
+          setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + " (" + (attempt + 1) + "/2)…", "#F27420");
+          setTimeout(function() {
+            var liveJob = saveKommentarRegalInflight[stockId];
+            if (!liveJob || liveJob.token !== token || liveJob.timedOut) return;
+            runRegalSaveAttempt(attempt + 1);
+          }, attempt === 0 ? 1500 : 3500);
+          return;
+        }
+        var tToastE = job.timeoutToast;
+        finishSaveKommentarRegalJob(stockId, token);
         carolAction = 'partial-abort';
         signalCarolPartial(carolWin, 'partial-abort');
         closeCarolPartial(carolWin);
-        patchRefurbCacheKommentarRegal(stockId, expectedKommentar, expectedRegal);
-        var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
+        clearRefurbLocalPatch(stockId);
+        patchRefurbCacheRow(stockId, expectedKommentar, undefined, expectedRegal || undefined, { skipTrack: true });
         setStatus("❌ " + errMsg, "#f85149");
-        showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: retrySave });
-        done(false);
-      }
-    }).withFailureHandler(function(err) {
-      carolAction = 'partial-abort';
-      signalCarolPartial(carolWin, 'partial-abort');
-      closeCarolPartial(carolWin);
-      if (!finishSaveKommentarRegalJob(stockId, token)) return;
-      patchRefurbCacheKommentarRegal(stockId, expectedKommentar, expectedRegal);
-      var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
-      setStatus("❌ Fehler: " + failMsg, "#f85149");
-      showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: retrySave });
-      done(false);
-    }).saveKommentarUndRegal(stockId, text, regal, expectedKommentar, expectedRegal, currentWmsSource);
+        if (tToastE && tToastE.parentNode) {
+          finishToastRetryFail(tToastE, retrySave, errMsg);
+        } else {
+          showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: retrySave });
+        }
+        doneOnce(false);
+      }).withFailureHandler(function(err) {
+        var job = saveKommentarRegalInflight[stockId];
+        if (!job || job.token !== token) return;
+        var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
+        recordGoogleSyncFail(failMsg, false);
+        if (!job.timedOut && attempt < 2) {
+          setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + " (" + (attempt + 1) + "/2)…", "#F27420");
+          setTimeout(function() {
+            var liveJob = saveKommentarRegalInflight[stockId];
+            if (!liveJob || liveJob.token !== token || liveJob.timedOut) return;
+            runRegalSaveAttempt(attempt + 1);
+          }, attempt === 0 ? 1500 : 3500);
+          return;
+        }
+        var tToastF = job.timeoutToast;
+        finishSaveKommentarRegalJob(stockId, token);
+        carolAction = 'partial-abort';
+        signalCarolPartial(carolWin, 'partial-abort');
+        closeCarolPartial(carolWin);
+        clearRefurbLocalPatch(stockId);
+        patchRefurbCacheRow(stockId, expectedKommentar, undefined, expectedRegal || undefined, { skipTrack: true });
+        setStatus("❌ Fehler: " + failMsg, "#f85149");
+        if (tToastF && tToastF.parentNode) {
+          finishToastRetryFail(tToastF, retrySave, failMsg);
+        } else {
+          showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: retrySave });
+        }
+        doneOnce(false);
+      }).saveKommentarUndRegal(stockId, text, regal, expectedKommentar, expectedRegal, saveSource);
+    }
+
+    runRegalSaveAttempt(0);
   }
 
   function saveRegal() {
@@ -10279,36 +10772,67 @@
     setStatus("Buche Regal...", "#F27420");
     toggleUI(false);
     setHudBusy(true, 'Buche Regal…');
-    google.script.run.withSuccessHandler(function(res) {
-      if (res && res.conflict) {
-        setHudBusy(false);
-        toggleUI(true);
-        handleSaveConcurrencyConflict(res, stockId, {
-          kind: 'einlagern',
-          regal: regal
-        });
-        return;
-      }
-      if(res && res.success) {
-        handleVerlaufSaveSuccess(res);
-        if (normalizeStockIdJs(currentStock) === stockId) {
-          setBaselines(expectedKommentar, regal);
+
+    function runEinlagernAttempt(attempt) {
+      var t0 = Date.now();
+      google.script.run.withSuccessHandler(function(res) {
+        recordGoogleSyncOk(Date.now() - t0, 'save');
+        if (res && res.conflict) {
+          setHudBusy(false);
+          toggleUI(true);
+          handleSaveConcurrencyConflict(res, stockId, {
+            kind: 'einlagern',
+            regal: regal
+          });
+          return;
         }
-        setStatus("✅ " + res.message, "#56d364");
-        document.getElementById('currentShelfLabel').innerText = "Aktuell: " + regal;
-        document.getElementById('searchInput').value = currentStock;
-        showStickyToast('ok', '✅ Eingelagert — ' + stockId, res.message || 'Gespeichert.', {
-          stockId: stockId,
-          priorSnapshot: res.priorSnapshot || null
-        });
-        setHudBusy(true, 'Aktualisiere & lade Auftrag neu…');
-        loadRefurbishmentCache(true, function() { unsavedLoadBypass = true; loadData(); });
-      } else {
-        var regalErr = (res && res.message) || "Unbekannter Fehler";
-        setStatus("❌ " + regalErr, "#f85149");
+        if (res && res.success) {
+          handleVerlaufSaveSuccess(res);
+          if (normalizeStockIdJs(currentStock) === stockId) {
+            setBaselines(expectedKommentar, regal);
+          }
+          patchRefurbCacheRow(stockId, undefined, undefined, regal);
+          setStatus("✅ " + res.message, "#56d364");
+          document.getElementById('currentShelfLabel').innerText = "Aktuell: " + regal;
+          document.getElementById('searchInput').value = currentStock;
+          showStickyToast('ok', '✅ Eingelagert — ' + stockId, res.message || 'Gespeichert.', {
+            stockId: stockId,
+            priorSnapshot: res.priorSnapshot || null
+          });
+          setHudBusy(true, 'Aktualisiere & lade Auftrag neu…');
+          loadRefurbishmentCache(true, function() { unsavedLoadBypass = true; loadData(); });
+        } else {
+          var regalErr = (res && res.message) || "Unbekannter Fehler";
+          if (attempt < 1 && isTransientSaveErrorMsg(regalErr)) {
+            setStatus("⏳ Server kurz beschäftigt — wiederhole Einlagern…", "#F27420");
+            setTimeout(function() { runEinlagernAttempt(attempt + 1); }, 1800);
+            return;
+          }
+          setStatus("❌ " + regalErr, "#f85149");
+          setHudBusy(false);
+          toggleUI(true);
+          showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, regalErr, {
+            retry: {
+              kind: 'einlagern',
+              stockId: stockId,
+              regal: regal,
+              expectedKommentar: expectedKommentar,
+              expectedRegal: expectedRegal
+            }
+          });
+        }
+      }).withFailureHandler(function(err) {
+        var regalFail = err && err.message ? err.message : String(err || 'Serverfehler');
+        recordGoogleSyncFail(regalFail, false);
+        if (attempt < 1) {
+          setStatus("⏳ Server kurz beschäftigt — wiederhole Einlagern…", "#F27420");
+          setTimeout(function() { runEinlagernAttempt(attempt + 1); }, 1800);
+          return;
+        }
+        setStatus("❌ Fehler: " + regalFail, "#f85149");
         setHudBusy(false);
         toggleUI(true);
-        showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, regalErr, {
+        showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, regalFail, {
           retry: {
             kind: 'einlagern',
             stockId: stockId,
@@ -10317,22 +10841,10 @@
             expectedRegal: expectedRegal
           }
         });
-      }
-    }).withFailureHandler(function(err) {
-      var regalFail = err && err.message ? err.message : String(err || 'Serverfehler');
-      setStatus("❌ Fehler: " + regalFail, "#f85149");
-      setHudBusy(false);
-      toggleUI(true);
-      showStickyToast('err', '❌ Speichern fehlgeschlagen — ' + stockId, regalFail, {
-        retry: {
-          kind: 'einlagern',
-          stockId: stockId,
-          regal: regal,
-          expectedKommentar: expectedKommentar,
-          expectedRegal: expectedRegal
-        }
-      });
-    }).einlagern(stockId, regal, expectedKommentar, expectedRegal);
+      }).einlagern(stockId, regal, expectedKommentar, expectedRegal);
+    }
+
+    runEinlagernAttempt(0);
   }
 
   function sendDymoPrint(options) {
@@ -10726,8 +11238,11 @@
       return { success: false };
     }
     if (carolMissionInflight[stockId]) {
-      setStatus("⏳ Carol für " + stockId + " läuft bereits im Hintergrund…", "#F27420");
-      return { success: false };
+      if (!carolMissionInflight[stockId].timedOut) {
+        setStatus("⏳ Carol für " + stockId + " läuft bereits im Hintergrund…", "#F27420");
+        return { success: false };
+      }
+      delete carolMissionInflight[stockId];
     }
 
     delete pzCarolDeliverQueue[stockId];
@@ -10746,13 +11261,13 @@
     carolReturnClearStock = stockId;
 
     var token = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
+    var carolSource = currentWmsSource || '';
     setStatus(
       (dymoResult && dymoResult.success && !dymoResult.skipped)
         ? "🖨️ DYMO gesendet · 🚀 Carol gestartet. Tagesliste läuft im Hintergrund…"
         : "🚀 Carol gestartet. Tagesliste läuft im Hintergrund…",
       "#3FA0DB"
     );
-    var carolPriorSnapshot = null;
     var carolExpectedKommentar = baselineKommentar;
     var carolExpectedRegal = baselineRegal;
     var carolRetry = {
@@ -10763,137 +11278,173 @@
       dymoPrinted: !!(dymoResult && dymoResult.success && !dymoResult.skipped),
       expectedKommentar: carolExpectedKommentar,
       expectedRegal: carolExpectedRegal,
-      source: currentWmsSource || ''
+      source: carolSource
     };
+    patchRefurbCacheRow(stockId, text, 'Herausgegeben', 'Tagesliste');
+
+    function resolveCarolSuccess(res, wasReconciled) {
+      var job = carolMissionInflight[stockId];
+      if (!job || job.token !== token) return;
+      var timeoutToast = job.timeoutToast || null;
+      finishCarolMissionJob(stockId, token);
+      if (res && res.oldRegal != null) rememberLastEndedRegal(res.oldRegal, stockId);
+      else if (carolExpectedRegal) rememberLastEndedRegal(carolExpectedRegal, stockId);
+      if (res) handleVerlaufSaveSuccess(res);
+      patchRefurbCacheRow(stockId, text, 'Herausgegeben', 'Tagesliste');
+      var regalShown = formatOldRegalDisplay((res && res.oldRegal != null) ? res.oldRegal : carolExpectedRegal);
+      if (/^regal\b/i.test(regalShown)) regalShown = regalShown.replace(/^regal\s*/i, '');
+      var finalStatus = wasReconciled
+        ? "✅ Im Sheet bestätigt: Kommentar gespeichert & Auftrag auf Tagesliste."
+        : "✅ Kommentar gespeichert. Auftrag auf Tagesliste gesetzt.";
+      if (dymoResult.skipped) finalStatus += " DYMO übersprungen.";
+      else if (dymoResult.success) finalStatus += " DYMO Druck gesendet.";
+      if (!dymoResult.success && !dymoResult.skipped) finalStatus += " DYMO Fehler: " + dymoResult.message;
+      if (regalShown) finalStatus += " Regal " + regalShown + ".";
+      setStatus(finalStatus, "#56d364");
+      if (timeoutToast && timeoutToast.parentNode) {
+        finishToastRetryOk(timeoutToast, carolRetry, {
+          message: finalStatus,
+          priorSnapshot: (res && res.priorSnapshot) || null
+        });
+      } else {
+        showStickyToast('ok', '✅ Tagesliste & Carol — ' + stockId, finalStatus, {
+          stockId: stockId,
+          priorSnapshot: (res && res.priorSnapshot) || null
+        });
+      }
+      loadRefurbishmentCache(true);
+      loadKommentarVerlaufCache(true);
+      if (normalizeStockIdJs(currentStock) === stockId || !currentStock) {
+        resetWmsHudForNextOrder(finalStatus);
+      }
+    }
 
     var timerId = setTimeout(function() {
-      if (!finishCarolMissionJob(stockId, token)) return;
+      var job = carolMissionInflight[stockId];
+      if (!job || job.token !== token) return;
+      job.timedOut = true;
+      job.timerId = null;
+      recordGoogleSyncFail('Timeout bei Carol/Tagesliste (' + stockId + ')', true);
       if (normalizeStockIdJs(currentStock) === stockId) {
         document.getElementById('btnCarol').disabled = false;
       }
-      setStatus("⚠️ Speichern unklar / Timeout – " + stockId, "#f85149");
-      var timeoutRetry = carolPriorSnapshot
-        ? { kind: 'tagesliste', stockId: stockId, priorSnapshot: carolPriorSnapshot }
-        : carolRetry;
-      showStickyToast(
+      setStatus("⚠️ Speichern unklar / Timeout – prüfe Sheet für " + stockId + "…", "#f85149");
+      job.timeoutToast = showStickyToast(
         'err',
         'Speichern unklar / Timeout',
-        stockId + ' — Tagesliste/Carol: Bitte neu öffnen und erneut speichern.',
-        { retry: timeoutRetry }
+        stockId + ' — Tagesliste/Carol: Prüfe Sheet-Stand…',
+        { retry: carolRetry }
       );
+      google.script.run
+        .withSuccessHandler(function(vRes) {
+          var liveJob = carolMissionInflight[stockId];
+          if (!liveJob || liveJob.token !== token) return;
+          if (vRes && vRes.success && vRes.matches) {
+            recordGoogleSyncOk(500, 'verify');
+            resolveCarolSuccess({
+              success: true,
+              oldRegal: carolExpectedRegal || 'LEER'
+            }, true);
+            return;
+          }
+          if (liveJob.timeoutToast && liveJob.timeoutToast.parentNode) {
+            setToastVisual(liveJob.timeoutToast, 'err', 'Speichern unklar / Timeout', stockId + ' — Tagesliste/Carol im Sheet noch nicht angekommen. Bitte erneut speichern.');
+          }
+        })
+        .withFailureHandler(function() {
+          var liveJob = carolMissionInflight[stockId];
+          if (!liveJob || liveJob.token !== token) return;
+          if (liveJob.timeoutToast && liveJob.timeoutToast.parentNode) {
+            setToastVisual(liveJob.timeoutToast, 'err', 'Speichern unklar / Timeout', stockId + ' — Bitte Google Sync oben prüfen und erneut speichern.');
+          }
+        })
+        .verifyStockSaveState(stockId, { kind: 'carol', text: text });
     }, CAROL_BG_TIMEOUT_MS);
 
-    carolMissionInflight[stockId] = { token: token, timerId: timerId };
+    carolMissionInflight[stockId] = { token: token, timerId: timerId, text: text, regal: carolExpectedRegal, timedOut: false, timeoutToast: null };
 
-    function runCarolCommentSave(attempt) {
+    function runCarolAtomicSave(attempt) {
+      var t0 = Date.now();
       google.script.run
         .withSuccessHandler(function(res) {
           var job = carolMissionInflight[stockId];
           if (!job || job.token !== token) return;
+          recordGoogleSyncOk(Date.now() - t0, 'save');
           if (res && res.conflict) {
+            var tToastC = job.timeoutToast;
             finishCarolMissionJob(stockId, token);
             if (normalizeStockIdJs(currentStock) === stockId) {
               document.getElementById('btnCarol').disabled = false;
             }
-            handleSaveConcurrencyConflict(res, stockId, carolRetry);
+            if (tToastC && tToastC.parentNode) {
+              var cInfo = applyConflictStateToHud(res, stockId, carolRetry);
+              setToastVisual(tToastC, 'err', '⚠️ Konflikt — ' + cInfo.stockId, cInfo.message);
+              toastRetryButton(tToastC, cInfo.nextRetry || carolRetry);
+            } else {
+              handleSaveConcurrencyConflict(res, stockId, carolRetry);
+            }
             return;
           }
-          if(!res || !res.success) {
-            var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
-            if (attempt < 1 && isTransientSaveErrorMsg(errMsg)) {
-              setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + "…", "#F27420");
-              setTimeout(function() {
-                var liveJob = carolMissionInflight[stockId];
-                if (!liveJob || liveJob.token !== token) return;
-                runCarolCommentSave(attempt + 1);
-              }, 1500);
-              return;
-            }
-            finishCarolMissionJob(stockId, token);
-            if (normalizeStockIdJs(currentStock) === stockId) {
-              document.getElementById('btnCarol').disabled = false;
-            }
-            setStatus("❌ FEHLER: " + errMsg, "#f85149");
-            showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: carolRetry });
+          if (res && res.success) {
+            resolveCarolSuccess(res, false);
             return;
           }
-          carolPriorSnapshot = res.priorSnapshot || null;
+          var errMsg = (res && res.message) ? res.message : 'Unbekannter Fehler';
+          if (!job.timedOut && attempt < 2 && isTransientSaveErrorMsg(errMsg)) {
+            setStatus("⏳ Server kurz beschäftigt — wiederhole Tagesliste für " + stockId + " (" + (attempt + 1) + "/2)…", "#F27420");
+            setTimeout(function() {
+              var liveJob = carolMissionInflight[stockId];
+              if (!liveJob || liveJob.token !== token || liveJob.timedOut) return;
+              runCarolAtomicSave(attempt + 1);
+            }, attempt === 0 ? 1500 : 3500);
+            return;
+          }
+          var tToastE = job.timeoutToast;
+          finishCarolMissionJob(stockId, token);
+          clearRefurbLocalPatch(stockId);
+          patchRefurbCacheRow(stockId, carolExpectedKommentar, undefined, carolExpectedRegal || undefined, { skipTrack: true });
           if (normalizeStockIdJs(currentStock) === stockId) {
-            setBaselines(text, carolExpectedRegal);
+            document.getElementById('btnCarol').disabled = false;
           }
-          handleVerlaufSaveSuccess(res);
-          setStatus("🚀 Setze Tagesliste im Hintergrund…", "#9B59B6");
-
-          google.script.run
-            .withSuccessHandler(function(res2) {
-              if (!finishCarolMissionJob(stockId, token)) return;
-              if(res2 && res2.success) {
-                rememberLastEndedRegal(res2.oldRegal, stockId);
-                var regalShown = formatOldRegalDisplay(res2.oldRegal);
-                if (/^regal\b/i.test(regalShown)) regalShown = regalShown.replace(/^regal\s*/i, '');
-                var finalStatus = "✅ Kommentar gespeichert. Auftrag auf Tagesliste gesetzt.";
-                if(dymoResult.skipped) finalStatus += " DYMO übersprungen.";
-                else if(dymoResult.success) finalStatus += " DYMO Druck gesendet.";
-                if(!dymoResult.success && !dymoResult.skipped) finalStatus += " DYMO Fehler: " + dymoResult.message;
-                finalStatus += " Regal " + regalShown + ".";
-                setStatus(finalStatus, "#56d364");
-                showStickyToast('ok', '✅ Tagesliste & Carol — ' + stockId, finalStatus, {
-                  stockId: stockId,
-                  priorSnapshot: carolPriorSnapshot || (res2 && res2.priorSnapshot) || null
-                });
-                loadRefurbishmentCache(true);
-                loadKommentarVerlaufCache(true);
-                if (normalizeStockIdJs(currentStock) === stockId || !currentStock) {
-                  resetWmsHudForNextOrder(finalStatus);
-                }
-              } else {
-                if (normalizeStockIdJs(currentStock) === stockId) {
-                  document.getElementById('btnCarol').disabled = false;
-                }
-                var failMsg = (res2 && res2.message) ? res2.message : 'Unbekannter Fehler';
-                setStatus("❌ FEHLER: " + failMsg, "#f85149");
-                showStickyToast('err', '❌ Tagesliste fehlgeschlagen — ' + stockId, failMsg, {
-                  retry: { kind: 'tagesliste', stockId: stockId, priorSnapshot: carolPriorSnapshot }
-                });
-              }
-            })
-            .withFailureHandler(function(err) {
-              if (!finishCarolMissionJob(stockId, token)) return;
-              if (normalizeStockIdJs(currentStock) === stockId) {
-                document.getElementById('btnCarol').disabled = false;
-              }
-              var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
-              setStatus("❌ Serverfehler: " + failMsg, "#f85149");
-              showStickyToast('err', '❌ Tagesliste fehlgeschlagen — ' + stockId, failMsg, {
-                retry: { kind: 'tagesliste', stockId: stockId, priorSnapshot: carolPriorSnapshot }
-              });
-            })
-            .triggerCarolMission(stockId);
+          setStatus("❌ FEHLER: " + errMsg, "#f85149");
+          if (tToastE && tToastE.parentNode) {
+            finishToastRetryFail(tToastE, carolRetry, errMsg);
+          } else {
+            showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, errMsg, { retry: carolRetry });
+          }
         })
         .withFailureHandler(function(err) {
           var job = carolMissionInflight[stockId];
           if (!job || job.token !== token) return;
           var failMsg = err && err.message ? err.message : String(err || 'Serverfehler');
-          if (attempt < 1) {
-            setStatus("⏳ Server kurz beschäftigt — wiederhole Speichern für " + stockId + "…", "#F27420");
+          recordGoogleSyncFail(failMsg, false);
+          if (!job.timedOut && attempt < 2) {
+            setStatus("⏳ Server kurz beschäftigt — wiederhole Tagesliste für " + stockId + " (" + (attempt + 1) + "/2)…", "#F27420");
             setTimeout(function() {
               var liveJob = carolMissionInflight[stockId];
-              if (!liveJob || liveJob.token !== token) return;
-              runCarolCommentSave(attempt + 1);
-            }, 1500);
+              if (!liveJob || liveJob.token !== token || liveJob.timedOut) return;
+              runCarolAtomicSave(attempt + 1);
+            }, attempt === 0 ? 1500 : 3500);
             return;
           }
-          if (!finishCarolMissionJob(stockId, token)) return;
+          var tToastF = job.timeoutToast;
+          finishCarolMissionJob(stockId, token);
+          clearRefurbLocalPatch(stockId);
+          patchRefurbCacheRow(stockId, carolExpectedKommentar, undefined, carolExpectedRegal || undefined, { skipTrack: true });
           if (normalizeStockIdJs(currentStock) === stockId) {
             document.getElementById('btnCarol').disabled = false;
           }
-          setStatus("❌ Kommentarfehler: " + failMsg, "#f85149");
-          showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: carolRetry });
+          setStatus("❌ Carol/Tagesliste Fehler: " + failMsg, "#f85149");
+          if (tToastF && tToastF.parentNode) {
+            finishToastRetryFail(tToastF, carolRetry, failMsg);
+          } else {
+            showStickyToast('err', '❌ Carol Speichern fehlgeschlagen — ' + stockId, failMsg, { retry: carolRetry });
+          }
         })
-        .saveKommentar(stockId, text, "carol", carolExpectedKommentar, carolExpectedRegal, currentWmsSource);
+        .completeCarolOrder(stockId, text, carolExpectedKommentar, carolExpectedRegal, carolSource);
     }
 
-    runCarolCommentSave(0);
+    runCarolAtomicSave(0);
     return { success: true };
   }
 
@@ -11027,21 +11578,32 @@
   syncNbKomplettSwitch();
   syncAutoDymoSwitch();
   loadRefurbishmentCache(true);
-  loadKommentarVerlaufCache(true);
+  setTimeout(function() { loadKommentarVerlaufCache(false); }, 1200);
   startRefurbishmentBackgroundRefresh();
-  loadPzPartsCache(true);
-  loadAagLieferscheinCache(true);
-  loadAlfahOffenCache(true);
-  setInterval(function() { loadPzPartsCache(true); }, REFURB_CACHE_POLL_MS);
-  setInterval(function() { loadAagLieferscheinCache(true); }, REFURB_CACHE_POLL_MS);
-  setInterval(function() { loadAlfahOffenCache(true); }, REFURB_CACHE_POLL_MS);
+  setTimeout(function() { loadPzPartsCache(false); }, 2400);
+  setTimeout(function() { loadAagLieferscheinCache(false); }, 3600);
+  startGoogleSyncMonitor();
+  setInterval(function() { if (!document.hidden && !hasAnySaveInflight()) loadPzPartsCache(true); }, 120000);
+  setInterval(function() { if (!document.hidden && !hasAnySaveInflight()) loadAagLieferscheinCache(true); }, 120000);
+  setInterval(function() { if (!document.hidden && !hasAnySaveInflight()) loadAlfahOffenCache(true); }, 120000);
   document.addEventListener('visibilitychange', function() {
     if (!document.hidden) {
-      loadRefurbishmentCache(true);
-      loadKommentarVerlaufCache(true);
-      loadPzPartsCache(true);
-      loadAagLieferscheinCache(true);
-      loadAlfahOffenCache(true);
+      var now = Date.now();
+      if ((now - googleSyncState.lastOkAt) >= 20000 || googleSyncState.status !== 'ok') {
+        runGoogleSyncPing(false);
+      }
+      if (!hasAnySaveInflight() && (now - refurbCacheLastOkAt) >= 35000) {
+        loadRefurbishmentCache(true);
+      }
+      if (!hasAnySaveInflight() && (now - kommentarVerlaufLastOkAt) >= 70000) {
+        setTimeout(function() { if (!document.hidden && !hasAnySaveInflight()) loadKommentarVerlaufCache(false); }, 1200);
+      }
+      if (!hasAnySaveInflight() && (now - pzPartsCacheLastOkAt) >= 90000) {
+        setTimeout(function() { if (!document.hidden && !hasAnySaveInflight()) loadPzPartsCache(false); }, 2400);
+      }
+      if (!hasAnySaveInflight() && (now - aagLieferscheinCacheLastOkAt) >= 90000) {
+        setTimeout(function() { if (!document.hidden && !hasAnySaveInflight()) loadAagLieferscheinCache(false); }, 3400);
+      }
       if (stockLockHeldId && normalizeStockIdJs(currentStock) === stockLockHeldId) {
         var heldSid = stockLockHeldId;
         google.script.run
