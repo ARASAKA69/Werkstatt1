@@ -479,6 +479,17 @@ function onEdit(e) {
     var lastCol = first + e.range.getNumColumns() - 1;
     if (sid === ALFAH_GID) {
       if (lastCol < ALFAH_STATUS_COL || first > ALFAH_ASK_COL) return;
+      if (first <= ALFAH_INFO_COL && lastCol >= ALFAH_STATUS_COL) {
+        var eStart = Math.max(e.range.getRow(), 3);
+        var eEnd = e.range.getRow() + e.range.getNumRows() - 1;
+        if (eEnd >= eStart) {
+          var eIds = sheet.getRange(eStart, 3, eEnd - eStart + 1, 1).getDisplayValues();
+          var ei;
+          for (ei = 0; ei < eIds.length; ei++) {
+            if (/R-\d{4,}/i.test(String(eIds[ei][0] || ""))) alfahMarkManualLock_(sheet, eStart + ei);
+          }
+        }
+      }
       alfahPaintChase_(sheet);
       return;
     }
@@ -660,13 +671,14 @@ function alfahPickupText_(t) {
 function alfahSelfShipText_(t) {
   return /(?:auf|per)\s+eigenem\s+(?:post)?weg/i.test(t)
     || /an\s+folgende\s+adresse\s+(?:\S+\s+){0,2}(?:zur[üu]ck|senden|schicken)/i.test(t)
-    || /(?:senden|schicken)\s+sie\s+(?:uns\s+)?(?:das|die|den)\s+(?:\S+\s+){0,6}(?:zur[üu]ck|an\s+folgende)/i.test(t)
+    || /(?:senden|schicken)\s+sie\s+(?:uns\s+)?(?:das|die|den)\s+(?:\S+\s+){0,6}(?:zur[üu]ck|zu\b|an\s+folgende)/i.test(t)
+    || /\b(?:ware|teil|artikel)\b[^.!?]{0,40}an\s+uns\s+zur[üu]ck/i.test(t)
     || /uns\s+zusenden|zur[üu]cksenden\s+an/i.test(t);
 }
 
 function alfahApprovedText_(t) {
   return /genehmigt|freigegeben/i.test(t)
-    || /(?:retoure|r[üu]cksendung|r[üu]ckgabe|r[üu]cknahme)\s+(?:wird|wurde|ist)\s+(?:eingeleitet|veranlasst)/i.test(t)
+    || /(?:retoure|r[üu]cksendung|r[üu]ckgabe|r[üu]cknahme)\s+(?:wird|wurde|ist)\s+(?:\S+\s+){0,4}(?:eingeleitet|veranlasst)/i.test(t)
     || /r[üu]cksendung\s+eingeleitet|wir\s+veranlassen\s+(?:die\s+)?(?:retoure|r[üu]cksendung)/i.test(t);
 }
 
@@ -977,10 +989,24 @@ function alfahCollectMail_(openIds, started) {
   return data;
 }
 
-function alfahDecide_(rec) {
+function alfahManualLockMs_(note) {
+  var s = String(note || "").trim();
+  if (!s) return 0;
+  var m = s.match(/\[(\d{12,})\]/);
+  if (m) return Number(m[1]) || 0;
+  if (/manuell/i.test(s)) return alfahStampMs_("", s);
+  return 0;
+}
+
+function alfahMarkManualLock_(sheet, rowNumber) {
+  var now = Date.now();
+  sheet.getRange(rowNumber, ALFAH_STATUS_COL).setNote("Manuell: " + alfahStampText_(now) + " [" + now + "]");
+}
+
+function alfahDecide_(rec, minMs) {
   if (!rec) return null;
-  var best = rec.best;
-  var last = rec.last;
+  var best = rec.best && (!minMs || rec.best.when > minMs) ? rec.best : null;
+  var last = rec.last && (!minMs || rec.last.when > minMs) ? rec.last : null;
   if (last && !last.kind && (!best || last.when > best.when) && (!best || !ALFAH_FINAL[best.kind])) {
     return { kind: "ANTWORT", when: last.when, detail: "neue Antwort lesen", threadId: last.threadId };
   }
@@ -1085,7 +1111,7 @@ function alfahPaintRow_(sheet, rowNumber, paint, info, mailUrl, searchUrl) {
   row.setVerticalAlignment("middle");
   sheet.getRange(rowNumber, 2).setFontWeight("bold");
   sheet.getRange(rowNumber, 3).setFontWeight("bold");
-  sheet.getRange(rowNumber, ALFAH_STATUS_COL).setFontWeight("bold");
+  sheet.getRange(rowNumber, ALFAH_STATUS_COL).setFontWeight("bold").clearNote();
 }
 
 function alfahChaseTone_(disp, vals, rowBg, now) {
@@ -1198,6 +1224,7 @@ function alfahScanMail() {
       }
       var cases = sheet.getRange(3, 3, count, 1).getValues();
       var current = sheet.getRange(3, ALFAH_STATUS_COL, count, 2).getValues();
+      var statusNotes = sheet.getRange(3, ALFAH_STATUS_COL, count, 1).getNotes();
       var mailRich = sheet.getRange(3, ALFAH_LINK_COL, count, 1).getRichTextValues();
       var searchRich = sheet.getRange(3, ALFAH_SEARCH_COL, count, 1).getRichTextValues();
       var rowBg = sheet.getRange(3, 1, count, 1).getBackgrounds();
@@ -1233,7 +1260,8 @@ function alfahScanMail() {
           extraVals[i][2] = snippet;
           extraChanged = true;
         }
-        var res = alfahDecide_(rec);
+        var manualMs = alfahManualLockMs_(statusNotes[i][0]);
+        var res = alfahDecide_(rec, manualMs);
         if (!res) {
           if (!alfahSearchCurrent_(searchRich[i][0], key)) alfahPutSearch_(sheet, rowNumber, key, "", alfahSearchColor_(String(current[i][0] || "")));
           continue;
@@ -1565,6 +1593,7 @@ function alfahPaintManualRueck_(sheet, rowNumber, rNumber) {
   sheet.getRange(rowNumber, ALFAH_STATUS_COL).setFontWeight("bold");
   alfahPutSearch_(sheet, rowNumber, rNumber, alfahMailbox_(), paint.fg);
   alfahPutChecks_(sheet, rowNumber);
+  alfahMarkManualLock_(sheet, rowNumber);
 }
 
 function alfahMarkRuecksendung() {

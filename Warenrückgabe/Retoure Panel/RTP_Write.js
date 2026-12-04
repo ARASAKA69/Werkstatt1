@@ -214,6 +214,12 @@ function rtpApplyAlfahState_(sheet, rowNumber, stateKey, infoOpt, keepMail) {
   rtpRefreshAlfahChaseCell_(sheet, rowNumber);
 }
 
+function rtpMarkManualLock_(sheet, rowNumber) {
+  var now = Date.now();
+  var stamp = Utilities.formatDate(new Date(now), RTP_TZ, "dd.MM.yyyy HH:mm");
+  sheet.getRange(rowNumber, 11).setNote("Manuell: " + stamp + " [" + now + "]");
+}
+
 function rtpRefreshAlfahChaseCell_(sheet, rowNumber) {
   var alfahCfg = rtpTabConfig_("alfah");
   if (!alfahCfg) return "";
@@ -523,11 +529,13 @@ function rtpUpdateEntry(tabKey, row, ident, patch) {
       var hasInfo = Object.prototype.hasOwnProperty.call(patch, "info");
       if (hasState) {
         rtpApplyAlfahState_(sh, targetRow, patch.state, hasInfo ? patch.info : null, true);
+        rtpMarkManualLock_(sh, targetRow);
       } else {
         if (hasInfo) {
           var infoCell = sh.getRange(targetRow, 12);
           infoCell.setNumberFormat("@");
           infoCell.setValue(rtpText_(patch.info));
+          rtpMarkManualLock_(sh, targetRow);
         }
         if (Object.prototype.hasOwnProperty.call(patch, "rNumber")) {
           var curBg = String(sh.getRange(targetRow, 1).getBackground() || "").toLowerCase();
@@ -628,6 +636,7 @@ function rtpCreateEntry(tabKey, form) {
       rng.setValues([rowVals]);
       var initState = String(form.state || "offen");
       rtpApplyAlfahState_(sh, cursor, initState, form.info != null ? form.info : null, false);
+      if (initState !== "offen" || rtpText_(form.info)) rtpMarkManualLock_(sh, cursor);
       sh.getRange(cursor, 15, 1, 2).setValues([[!!form.vorbereitet, !!form.geliefert]]);
       var movedTo = rtpAutoMoveSingleAlfahRow_(ss, sh, cursor);
       return { row: cursor, movedTo: movedTo };
@@ -672,6 +681,7 @@ function rtpQuickSetGreen(row, ident) {
     var curInfo = String(sh.getRange(targetRow, 12).getDisplayValue() || "").trim();
     var nextInfo = (!curInfo || /veranlasst|eingeleitet|neue antwort lesen|r[üu]ckfrage beantworten/i.test(curInfo)) ? "Alfah System" : curInfo;
     rtpApplyAlfahState_(sh, targetRow, "bereit", nextInfo, true);
+    rtpMarkManualLock_(sh, targetRow);
     var movedTo = rtpAutoMoveSingleAlfahRow_(ss, sh, targetRow);
     return { row: targetRow, movedTo: movedTo };
   });
@@ -691,6 +701,7 @@ function rtpQuickSetState(row, ident, stateKey, infoOpt) {
       nextInfo = spec ? spec.defaultInfo : "";
     }
     rtpApplyAlfahState_(sh, targetRow, stateKey, nextInfo, true);
+    rtpMarkManualLock_(sh, targetRow);
     var movedTo = rtpAutoMoveSingleAlfahRow_(ss, sh, targetRow);
     return { row: targetRow, state: stateKey, movedTo: movedTo };
   });
@@ -769,6 +780,7 @@ function rtpApplyRuecksendung(raw) {
           continue;
         }
         rtpApplyAlfahState_(sh, rows[r], "bereit", "Alfah System", true);
+        rtpMarkManualLock_(sh, rows[r]);
         painted++;
       }
       if (painted) done.push(key);
@@ -820,6 +832,7 @@ function rtpRestoreAlfahRow(fromTabKey, row, ident) {
       rtpPutAlfahChecks_(dest, cursor);
       dest.getRange(cursor, 15, 1, 2).setValues([[false, false]]);
     }
+    rtpMarkManualLock_(dest, cursor);
     var above = targetRow <= 3 || rtpRowBlank_(src, targetRow - 1, RTP_ALFAH_COLS);
     var span = above && rtpRowBlank_(src, targetRow + 1, RTP_ALFAH_COLS) ? 2 : 1;
     src.deleteRows(targetRow, span);
