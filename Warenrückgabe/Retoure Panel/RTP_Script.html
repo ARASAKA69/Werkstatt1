@@ -13,6 +13,7 @@
     writes: 0,
     writeSeq: 0,
     fromCache: false,
+    lastDataSig: "",
     idx: {}
   };
 
@@ -50,6 +51,7 @@
     { v: "sonstige", l: "Sonstige" }
   ];
   var CACHE_KEY = "rtp_cache_v1";
+  var NOTE_AUTHOR_KEY = "rtp_note_author";
   var PALLETS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P18", "P19", "P20"];
   var AUTO_MS = 60000;
   var CHECK_SVG = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 6L9 17l-5-5\"/></svg>";
@@ -78,15 +80,15 @@
     $("loadBar").classList.toggle("on", pending > 0);
   }
 
-  function call(fn, args, ok, fail) {
-    busyBar(1);
+  function call(fn, args, ok, fail, silent) {
+    if (!silent) busyBar(1);
     var isWrite = fn !== "getPanelData";
     if (isWrite) {
       S.writes++;
       S.writeSeq++;
     }
     var end = function () {
-      busyBar(-1);
+      if (!silent) busyBar(-1);
       if (isWrite) {
         S.writes--;
         S.writeSeq++;
@@ -104,7 +106,7 @@
       })
       .withFailureHandler(function (err) {
         end();
-        toast(String(err && err.message ? err.message : err), "err");
+        if (!silent) toast(String(err && err.message ? err.message : err), "err");
         if (fail) fail(err);
       });
     r[fn].apply(r, args || []);
@@ -220,11 +222,40 @@
     return "<span class=\"th-badge h-" + (TH_TONES[key] || "gray") + "\">" + esc(label) + (arrow ? "<i>" + arrow + "</i>" : "") + "</span>";
   }
 
+  function noteInlineHtml(r) {
+    var list = r.notes || [];
+    if (!list.length) return "";
+    var last = list[list.length - 1];
+    return "<div class=\"note-inline\" title=\"" + esc((last.at ? last.at + " · " : "") + last.by + ": " + last.text) + "\">" +
+      "<span class=\"note-inline-by\">" + esc(last.by) + ":</span>" +
+      "<span class=\"note-inline-txt\">" + esc(last.text) + "</span>" +
+      (list.length > 1 ? "<span class=\"note-inline-cnt\">+" + (list.length - 1) + "</span>" : "") +
+      "</div>";
+  }
+
+  function notesCardHtml(r) {
+    var list = r.notes || [];
+    if (!list.length) return "";
+    var show = list.length > 3 ? list.slice(list.length - 3) : list;
+    var h = "<div class=\"q-notes\">";
+    if (list.length > 3) h += "<div class=\"q-note-more\">+" + (list.length - 3) + " ältere Team-Notizen (in Details sichtbar)</div>";
+    show.forEach(function (n) {
+      h += "<div class=\"q-note-badge\">" +
+        "<span class=\"q-note-author\">" + esc(n.by || "Team") + "</span>" +
+        "<span class=\"q-note-txt\">" + esc(n.text) + "</span>" +
+        (n.at ? "<span class=\"q-note-at\">" + esc(n.at) + "</span>" : "") +
+        "</div>";
+    });
+    return h + "</div>";
+  }
+
   function infoMailHtml(r) {
-    if (!r.info && !r.mailText) return "";
+    var hasNotes = r.notes && r.notes.length;
+    if (!r.info && !r.mailText && !hasNotes) return "";
     var h = "<div class=\"info-cell\">";
     if (r.info) h += "<div class=\"info-main\">" + esc(r.info) + "</div>";
     if (r.mailText) h += "<div class=\"mail-prev\" title=\"" + esc(r.mailText) + "\">" + esc(r.mailText) + "</div>";
+    if (hasNotes) h += noteInlineHtml(r);
     return h + "</div>";
   }
 
@@ -247,7 +278,7 @@
       c.push({ k: "links", l: "Mail", p: 2, nosort: true, html: function (r) { return linksHtml(r, true); } });
       c.push({ k: "mailAt", l: "Letzte Mail", p: 2, cls: "nowrap", html: mailAtHtml, sort: function (r) { return r.mailAtMs || 0; } });
     } else {
-      c.push({ k: "info", l: "Info", p: 2, cls: "wrap", html: function (r) { return esc(r.info); } });
+      c.push({ k: "info", l: "Info", p: 2, cls: "wrap", html: function (r) { return "<div class=\"info-cell\">" + (r.info ? "<div class=\"info-main\">" + esc(r.info) + "</div>" : "") + noteInlineHtml(r) + "</div>"; } });
     }
     if (kind === "alfah") {
       if (tabKey === "abgelehnt") {
@@ -319,7 +350,7 @@
   }
 
   function hay(r) {
-    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.mailText, r.status, r.palette, stateLabel(r)].join(" ")) + " " + compact(r.article);
+    return norm([r.orderId, r.stockId, r.rNumber, r.article, r.name, r.supplier, r.brand, r.who, r.info, r.mailText, r.notesRaw, r.status, r.palette, stateLabel(r)].join(" ")) + " " + compact(r.article);
   }
 
   function tabFilter(key) {
@@ -363,19 +394,19 @@
     return Object.keys(m).sort(function (a, b) { return a.localeCompare(b, "de"); });
   }
 
-  function stampLine() {
+  function stampLine(manualBusy) {
     var chip = $("liveChip");
-    chip.classList.remove("loading", "live", "cache");
+    chip.classList.remove("syncing", "live", "cache");
     if (!S.data) {
-      chip.classList.add("loading");
-      $("loadedAt").textContent = "Lade Daten…";
+      chip.classList.add("syncing");
+      $("loadedAt").textContent = "Lade…";
       return;
     }
-    if (S.busy) chip.classList.add("loading");
+    if (manualBusy) chip.classList.add("syncing");
     else chip.classList.add(S.fromCache ? "cache" : "live");
     var clock = S.data.loadedClock || S.data.loadedAt;
-    $("loadedAt").textContent = (S.busy ? "Synchronisiere · " : S.fromCache ? "Cache · " : "Live · ") + clock;
-    chip.title = "Stand " + S.data.loadedAt + " · automatisch alle 60 Sekunden";
+    $("loadedAt").textContent = clock;
+    chip.title = (S.fromCache ? "Cache · " : "Live · ") + "Stand " + S.data.loadedAt + " · automatischer Hintergrund-Abgleich alle 60s";
   }
 
   function load(manual) {
@@ -390,14 +421,12 @@
     var btn = $("btnRefresh");
     if (manual) {
       btn.disabled = true;
-      btn.classList.add("loading");
+      stampLine(true);
     }
-    stampLine();
     var done = function () {
       S.busy = false;
       btn.disabled = false;
-      btn.classList.remove("loading");
-      stampLine();
+      stampLine(false);
       if (S.reloadQueued && S.writes === 0) {
         var m = S.manualQueued;
         S.reloadQueued = false;
@@ -405,6 +434,7 @@
         load(m);
       }
     };
+    var silent = !manual && !!S.data;
     call("getPanelData", [], function (d) {
       if (seq !== S.writeSeq || S.writes > 0) {
         S.reloadQueued = true;
@@ -412,16 +442,28 @@
         done();
         return;
       }
+      var sig = JSON.stringify(d.tabs || {});
+      var changed = sig !== S.lastDataSig || !S.data || S.fromCache;
       writeCache(JSON.stringify(d));
       S.fromCache = false;
-      applyData(d);
+      if (changed) {
+        S.lastDataSig = sig;
+        applyData(d);
+        if (S.drawer && S.drawer.type === "entry" && S.idx[S.drawer.uid] && $("drawerNotes")) {
+          renderDrawerNotes(S.idx[S.drawer.uid]);
+        }
+      } else {
+        S.data.loadedAt = d.loadedAt;
+        S.data.loadedClock = d.loadedClock;
+        stampLine(false);
+      }
       if (manual && S.loadedOnce) toast("Daten aktualisiert", "ok");
       S.loadedOnce = true;
       done();
     }, function () {
       done();
       if (!S.data) $("view").innerHTML = "<div class=\"empty\">Daten konnten nicht geladen werden.</div>";
-    });
+    }, silent);
   }
 
   function prepare(d) {
@@ -765,6 +807,8 @@
       h += "</div>";
     }
 
+    h += notesCardHtml(r);
+
     h += "<div class=\"q-card-foot\"><div class=\"q-actions\">";
     if (lane === "clarify") {
       if (!isClarifyAnswered(r)) h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Beantwortet ✓</button>";
@@ -1025,6 +1069,16 @@
         runQueueAct(act, uid, card);
       };
     }
+    var cards = $("view").querySelectorAll(".q-card[data-qu]");
+    for (var m = 0; m < cards.length; m++) {
+      cards[m].onclick = function (e) {
+        if (e.target && e.target.closest && e.target.closest("a,button,input,select,textarea,[data-copy],[data-chk],[data-qact],[data-copy-ask]")) return;
+        var sel = window.getSelection ? String(window.getSelection()) : "";
+        if (sel && sel.trim()) return;
+        var row = S.idx[this.getAttribute("data-qu")];
+        if (row) openEntry(row);
+      };
+    }
   }
 
   function bindSearch(id, f, rerender) {
@@ -1217,9 +1271,57 @@
       "<div class=\"muted small\">" + esc(x.name) + (x.supplier ? " · " + esc(x.supplier) : "") + "</div></div><div>" + (x.kind === "alfah" ? statePill(x) : "<span class=\"pill t-" + x.state + "\">" + esc(stateLabel(x)) + "</span>") + "</div></div>";
   }
 
+  function savedNoteAuthor() {
+    var v = "";
+    try { v = String(localStorage.getItem(NOTE_AUTHOR_KEY) || "").trim(); } catch (e) {}
+    return v || (S.data && S.data.defaultWho) || "";
+  }
+
+  function renderDrawerNotes(r) {
+    var host = $("drawerNotes");
+    if (!host) return;
+    var list = r.notes || [];
+    if (!list.length) {
+      host.innerHTML = "<div class=\"note-empty\">Noch keine Team-Notizen — hier festhalten, was schon erledigt wurde oder noch offen ist.</div>";
+      return;
+    }
+    host.innerHTML = list.map(function (n, idx) {
+      return "<div class=\"note-card\">" +
+        "<div class=\"note-card-main\">" +
+          "<div class=\"note-card-top\">" +
+            "<span class=\"q-note-author\">" + esc(n.by || "Team") + "</span>" +
+            (n.at ? "<span class=\"q-note-at\">" + esc(n.at) + "</span>" : "") +
+          "</div>" +
+          "<div class=\"note-card-text\">" + esc(n.text) + "</div>" +
+        "</div>" +
+        "<button type=\"button\" class=\"note-del\" data-ndel=\"" + idx + "\" title=\"Notiz löschen\">×</button>" +
+      "</div>";
+    }).join("");
+    var dels = host.querySelectorAll("[data-ndel]");
+    for (var i = 0; i < dels.length; i++) {
+      dels[i].onclick = function () {
+        var idx = Number(this.getAttribute("data-ndel"));
+        var entryUid = r.uid;
+        var btn = this;
+        btn.disabled = true;
+        call("rtpDeleteNote", [r.tab, r.row, ident(r), idx], function (res) {
+          r.notes = res.notes || [];
+          r.notesRaw = res.notesRaw || "";
+          toast("Notiz gelöscht", "ok");
+          renderNav();
+          render();
+          if (S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid) renderDrawerNotes(r);
+          load(false);
+        }, function () { btn.disabled = false; });
+      };
+    }
+  }
+
   function openEntry(r) {
     var tab = S.data.tabs[r.tab];
-    S.drawer = { type: "entry", uid: r.uid };
+    var entryUid = r.uid;
+    var isSameDrawer = function () { return S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid; };
+    S.drawer = { type: "entry", uid: entryUid };
     var isAlfah = r.kind === "alfah";
     var title = (r.stockId ? stockBadge(r.stockId, "lg") : "") + (r.rNumber ? rBadge(r.rNumber, "lg") : "") + tabPill(r.tab);
     var sub = [r.name, r.article, r.supplier].filter(Boolean).join(" · ");
@@ -1251,6 +1353,22 @@
     }
     h += "</div><div class=\"form-actions\"><button type=\"button\" class=\"btn\" id=\"edSave\">Speichern</button></div></div>";
     h += "</div><div class=\"dcol\">";
+
+    h += "<div class=\"notes-panel\">" +
+      "<div class=\"notes-panel-head\"><span class=\"notes-panel-title\">Team-Notizen / Übergabe</span><span class=\"muted small\">für alle sichtbar</span></div>" +
+      "<div id=\"drawerNotes\" class=\"notes-list\"></div>" +
+      "<div class=\"note-form\">" +
+        "<div class=\"note-form-row\">" +
+          "<input id=\"ntAuthor\" list=\"dlWorkers\" autocomplete=\"off\" placeholder=\"Dein Name\" value=\"" + esc(savedNoteAuthor()) + "\">" +
+          "<textarea id=\"ntText\" rows=\"1\" placeholder=\"Info für Kollegen (z. B. schon geantwortet, warten auf Label…)\"></textarea>" +
+        "</div>" +
+        "<div class=\"note-form-foot\">" +
+          "<span class=\"note-form-hint\">Enter zum Speichern · Shift+Enter für Zeilenumbruch</span>" +
+          "<button type=\"button\" class=\"btn\" id=\"ntAdd\">+ Notiz speichern</button>" +
+        "</div>" +
+      "</div>" +
+    "</div>";
+
     h += "<div class=\"sec\"><h4>Überblick</h4>" + kv([
       ["Status", isAlfah ? statePill(r) : "<span class=\"pill t-" + r.state + "\">" + esc(stateLabel(r)) + "</span>", true],
       ["Info", r.info],
@@ -1272,6 +1390,53 @@
     }
     h += "</div></div>";
     showDrawer(title, sub, h, false);
+    renderDrawerNotes(r);
+
+    var submitNote = function () {
+      var authorEl = $("ntAuthor");
+      var textEl = $("ntText");
+      var btn = $("ntAdd");
+      if (!textEl || !btn || btn.disabled) return;
+      var author = authorEl ? authorEl.value.trim() : "";
+      var text = textEl.value.trim();
+      if (!text) {
+        toast("Bitte erst eine Notiz eingeben.", "err");
+        textEl.focus();
+        return;
+      }
+      if (author) {
+        try { localStorage.setItem(NOTE_AUTHOR_KEY, author); } catch (e) {}
+      }
+      btn.disabled = true;
+      btn.textContent = "Speichere…";
+      call("rtpAddNote", [r.tab, r.row, ident(r), author, text], function (res) {
+        r.notes = res.notes || [];
+        r.notesRaw = res.notesRaw || "";
+        toast("Notiz gespeichert · " + rowLabel(r), "ok");
+        renderNav();
+        render();
+        if (isSameDrawer()) {
+          renderDrawerNotes(r);
+          var t = $("ntText");
+          var b = $("ntAdd");
+          if (t) t.value = "";
+          if (b) { b.disabled = false; b.textContent = "+ Notiz speichern"; }
+        }
+        load(false);
+      }, function () {
+        if (isSameDrawer()) {
+          var b = $("ntAdd");
+          if (b) { b.disabled = false; b.textContent = "+ Notiz speichern"; }
+        }
+      });
+    };
+    if ($("ntAdd")) $("ntAdd").onclick = submitNote;
+    if ($("ntText")) $("ntText").onkeydown = function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submitNote();
+      }
+    };
 
     var minis = $("drawerBody").querySelectorAll(".mini[data-u]");
     for (var i = 0; i < minis.length; i++) {
@@ -1281,8 +1446,16 @@
       var btn = this;
       btn.disabled = true;
       call("rtpQuickSetGreen", [r.row, ident(r)], function (res) {
+        r.state = "bereit";
+        r.chase = "";
+        if (res.movedTo) removeRowLocal(r);
         toast(rowLabel(r) + " auf Grün gesetzt" + (res.movedTo === "geliefert" ? " · nach Alfah Geliefert verschoben" : ""), "ok");
-        closeDrawer();
+        renderNav();
+        render();
+        if (isSameDrawer()) {
+          if (res.movedTo) closeDrawer();
+          else openEntry(r);
+        }
         load(false);
       }, function () { btn.disabled = false; });
     };
@@ -1294,9 +1467,9 @@
         r.askMs = Date.now();
         r.chase = res.chase || "orange";
         toast("Nachfrage markiert · " + rowLabel(r), "ok");
-        openEntry(r);
         renderNav();
         render();
+        if (isSameDrawer()) openEntry(r);
         load(false);
       }, function () { btn.disabled = false; });
     };
@@ -1309,8 +1482,11 @@
       if (!confirm(rowLabel(r) + " zurück in den Tab Alfah verschieben?")) return;
       btn.disabled = true;
       call("rtpRestoreAlfahRow", [r.tab, r.row, ident(r)], function () {
+        removeRowLocal(r);
         toast(rowLabel(r) + " zurück nach Alfah verschoben", "ok");
-        closeDrawer();
+        renderNav();
+        render();
+        if (isSameDrawer()) closeDrawer();
         load(false);
       }, function () { btn.disabled = false; });
     };
@@ -1332,15 +1508,25 @@
       btn.disabled = true;
       btn.textContent = "Speichere…";
       call("rtpUpdateEntry", [r.tab, r.row, ident(r), patch], function (res) {
+        Object.keys(patch).forEach(function (k) { r[k] = patch[k]; });
+        if (patch.state === "bereit") r.chase = "";
+        if (res.movedTo) removeRowLocal(r);
         var msg = "Gespeichert · " + rowLabel(r);
         if (res.movedTo === "geliefert") msg += " · nach Alfah Geliefert verschoben";
         if (res.movedTo === "abgelehnt") msg += " · nach Alfah Abgelehnt verschoben";
         toast(msg, "ok");
-        closeDrawer();
+        renderNav();
+        render();
+        if (isSameDrawer()) {
+          if (res.movedTo) closeDrawer();
+          else openEntry(r);
+        }
         load(false);
       }, function () {
-        btn.disabled = false;
-        btn.textContent = "Speichern";
+        if (isSameDrawer()) {
+          btn.disabled = false;
+          btn.textContent = "Speichern";
+        }
       });
     };
   }
@@ -1575,6 +1761,7 @@
   var cached = readCache();
   if (cached && cached.ok) {
     S.fromCache = true;
+    S.lastDataSig = JSON.stringify(cached.tabs || {});
     applyData(cached);
   }
   load(!cached);

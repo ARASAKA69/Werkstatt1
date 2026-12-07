@@ -52,14 +52,16 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
             <span class="top-btn-label">Rücksendung</span>
           </button>
-          <div id="liveChip" class="live-chip loading">
-            <span class="dot"></span>
-            <span id="loadedAt">Lade Daten…</span>
+          <div class="sync-group">
+            <div id="liveChip" class="live-chip" title="Automatischer Hintergrund-Abgleich aktiv">
+              <span class="dot"></span>
+              <span id="loadedAt">--:--:--</span>
+            </div>
+            <button id="btnRefresh" class="refresh" type="button" title="Jetzt manuell aktualisieren">
+              <svg class="refresh-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M4 4v4.5h4.5M20 20v-4.5h-4.5"/></svg>
+              <span class="refresh-label">Sync</span>
+            </button>
           </div>
-          <button id="btnRefresh" class="refresh" type="button" title="Jetzt aktualisieren">
-            <svg class="refresh-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M4 4v4.5h4.5M20 20v-4.5h-4.5"/></svg>
-            <span class="refresh-label">Aktualisieren</span>
-          </button>
         </div>
       </header>
       <section id="view" class="view">

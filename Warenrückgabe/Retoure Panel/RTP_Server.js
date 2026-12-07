@@ -226,6 +226,29 @@ function rtpClassifyAlfah_(status, info, bgHex, tabKey) {
   return "sonstige";
 }
 
+function rtpParseNotes_(raw) {
+  var s = String(raw == null ? "" : raw).trim();
+  if (!s) return [];
+  var lines = s.split(/\r?\n/);
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = String(lines[i] || "").trim();
+    if (!line) continue;
+    var m = line.match(/^(\d{2}\.\d{2}\.(?:\d{2,4})?\s+\d{2}:\d{2})\s*·\s*([^:]+):\s*(.*)$/);
+    if (m) {
+      out.push({ at: m[1].trim(), by: m[2].trim(), text: m[3].trim() });
+      continue;
+    }
+    var m2 = line.match(/^([^:]{2,32}):\s+(.+)$/);
+    if (m2) {
+      out.push({ at: "", by: m2[1].trim(), text: m2[2].trim() });
+      continue;
+    }
+    out.push({ at: "", by: "Notiz", text: line });
+  }
+  return out;
+}
+
 function rtpReadAlfahTab_(ss, cfg, todayIdx) {
   var out = {
     key: cfg.key,
@@ -281,6 +304,7 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
     var mailAt = String(d[16] || "").trim();
     var ask = String(d[17] || "").trim();
     var mailText = String(d[18] || "").trim();
+    var notesRaw = width >= 20 ? String(d[19] || "").trim() : "";
     var chaseBg = chaseBgs ? String(chaseBgs[i][0] || "").trim().toLowerCase() : "";
     var chase = chaseBg === RTP_ALFAH_RED ? "red" : (chaseBg === RTP_ALFAH_ORANGE ? "orange" : "");
     out.rows.push({
@@ -312,6 +336,8 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
       ask: ask,
       askMs: rtpStampMs_(ask),
       mailText: mailText,
+      notesRaw: notesRaw,
+      notes: rtpParseNotes_(notesRaw),
       chase: cfg.key === "alfah" ? chase : "",
       datumMs: ms,
       daysOpen: rtpDaysSince_(ms, todayIdx)
@@ -339,7 +365,7 @@ function rtpReadSupplierTab_(ss, cfg, todayIdx) {
   var last = sh.getLastRow();
   if (last < 3) return out;
   var count = last - 2;
-  var width = Math.max(10, Math.min(sh.getLastColumn(), 10));
+  var width = Math.min(Math.max(10, sh.getLastColumn()), RTP_SUPPLIER_COLS);
   var rng = sh.getRange(3, 1, count, width);
   var vals = rng.getValues();
   var disp = rng.getDisplayValues();
@@ -356,6 +382,7 @@ function rtpReadSupplierTab_(ss, cfg, todayIdx) {
     var time = String(d[7] || "").trim();
     var who = String(d[8] || "").trim();
     var info = String(d[9] || "").trim();
+    var notesRaw = width >= 11 ? String(d[10] || "").trim() : "";
     var ms = rtpToMs_(vals[i][6], d[7]);
     out.rows.push({
       row: 3 + i,
@@ -379,6 +406,8 @@ function rtpReadSupplierTab_(ss, cfg, todayIdx) {
       geliefert: false,
       bg: "",
       state: "done",
+      notesRaw: notesRaw,
+      notes: rtpParseNotes_(notesRaw),
       datumMs: ms,
       daysOpen: rtpDaysSince_(ms, todayIdx)
     });

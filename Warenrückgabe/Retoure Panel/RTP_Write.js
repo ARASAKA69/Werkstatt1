@@ -310,7 +310,7 @@ function rtpEnsureSupplierTab_(ss, cfg) {
   if (!sh) sh = ss.insertSheet(cfg.sheet);
   sh.setTabColor(cfg.color);
   if (!String(sh.getRange(1, 1).getValue() || "")) {
-    var titleRange = sh.getRange(1, 1, 1, 10);
+    var titleRange = sh.getRange(1, 1, 1, RTP_SUPPLIER_COLS);
     if (titleRange.isPartOfMerge()) titleRange.breakApart();
     titleRange.merge();
     titleRange
@@ -322,7 +322,7 @@ function rtpEnsureSupplierTab_(ss, cfg) {
       .setFontFamily("Arial")
       .setHorizontalAlignment("left")
       .setVerticalAlignment("middle");
-    var head = sh.getRange(2, 1, 1, 10);
+    var head = sh.getRange(2, 1, 1, RTP_SUPPLIER_COLS);
     head.setValues([RTP_SUPPLIER_HEADERS]);
     head.setBackground(cfg.color);
     head.setFontColor("#ffffff");
@@ -807,6 +807,82 @@ function rtpSetRejectPallet(row, ident, pallet) {
     var nextSorted = clean ? true : curSorted;
     rtpPutRejectCols_(sh, targetRow, nextSorted, clean);
     return { row: targetRow, palette: clean, aussortiert: nextSorted };
+  });
+}
+
+function rtpEnsureNoteCol_(sh, cfg) {
+  var col = cfg.kind === "alfah" ? RTP_ALFAH_COLS : RTP_SUPPLIER_COLS;
+  var max = sh.getMaxColumns();
+  if (max < col) sh.insertColumnsAfter(max, col - max);
+  var hCell = sh.getRange(2, col);
+  if (!String(hCell.getValue() || "").trim()) {
+    hCell
+      .setValue("Notizen")
+      .setBackground(cfg.color)
+      .setFontColor("#ffffff")
+      .setFontWeight("bold")
+      .setFontSize(RTP_FONT)
+      .setFontFamily("Arial")
+      .setHorizontalAlignment("center")
+      .setVerticalAlignment("middle")
+      .setWrap(true);
+    sh.setColumnWidth(col, cfg.kind === "alfah" ? 220 : 200);
+  }
+  return col;
+}
+
+function rtpAddNote(tabKey, row, ident, author, text) {
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_(tabKey);
+    if (!cfg) throw new Error("Unbekannter Tab: " + tabKey);
+    var cleanText = String(text == null ? "" : text).replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleanText) throw new Error("Bitte einen Text eingeben.");
+    if (cleanText.length > 400) cleanText = cleanText.substring(0, 400);
+    var cleanAuthor = String(author == null ? "" : author).replace(/[:\r\n·]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleanAuthor) cleanAuthor = rtpDefaultWho_() || "Team";
+    if (cleanAuthor.length > 32) cleanAuthor = cleanAuthor.substring(0, 32);
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt " + cfg.sheet + " fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    var col = rtpEnsureNoteCol_(sh, cfg);
+    var cell = sh.getRange(targetRow, col);
+    var curRaw = String(cell.getDisplayValue() || "").trim();
+    var stamp = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM. HH:mm");
+    var entry = stamp + " · " + cleanAuthor + ": " + cleanText;
+    var lines = curRaw ? curRaw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean) : [];
+    lines.push(entry);
+    var nextRaw = lines.join("\n");
+    if (nextRaw.charAt(0) === "=") nextRaw = "'" + nextRaw;
+    cell.setNumberFormat("@");
+    cell.setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
+    cell.setHorizontalAlignment("left");
+    cell.setVerticalAlignment("middle");
+    cell.setFontFamily("Arial");
+    cell.setFontSize(RTP_FONT);
+    cell.setValue(nextRaw);
+    return { row: targetRow, notes: rtpParseNotes_(nextRaw), notesRaw: nextRaw };
+  });
+}
+
+function rtpDeleteNote(tabKey, row, ident, idx) {
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_(tabKey);
+    if (!cfg) throw new Error("Unbekannter Tab: " + tabKey);
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt " + cfg.sheet + " fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    var col = rtpEnsureNoteCol_(sh, cfg);
+    var cell = sh.getRange(targetRow, col);
+    var curRaw = String(cell.getDisplayValue() || "").trim();
+    var lines = curRaw ? curRaw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean) : [];
+    var i = Number(idx);
+    if (i >= 0 && i < lines.length) lines.splice(i, 1);
+    var nextRaw = lines.join("\n");
+    cell.setNumberFormat("@");
+    cell.setValue(nextRaw);
+    return { row: targetRow, notes: rtpParseNotes_(nextRaw), notesRaw: nextRaw };
   });
 }
 

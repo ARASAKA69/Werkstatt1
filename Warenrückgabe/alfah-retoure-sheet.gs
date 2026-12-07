@@ -145,7 +145,7 @@ function alfahEnsureCols_(sheet) {
 }
 
 function alfahFitLayout_(sheet) {
-  var headers = ["Auftrag", "Stock-ID", "R-Nummer", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Status", "Info", "Mail", "Suche", "Vorbereitet", "Geliefert", "Letzte Mail", "Nachfrage", "Mail-Text"];
+  var headers = ["Auftrag", "Stock-ID", "R-Nummer", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Status", "Info", "Mail", "Suche", "Vorbereitet", "Geliefert", "Letzte Mail", "Nachfrage", "Mail-Text", "Notizen"];
   alfahEnsureCols_(sheet);
   var titleRange = sheet.getRange(1, 1, 1, ALFAH_LAST_COL);
   if (titleRange.isPartOfMerge()) titleRange.breakApart();
@@ -439,9 +439,10 @@ var ALFAH_PALLET_COL = 16;
 var ALFAH_MAILAT_COL = 17;
 var ALFAH_ASK_COL = 18;
 var ALFAH_TEXT_COL = 19;
-var ALFAH_LAST_COL = 19;
+var ALFAH_NOTES_COL = 20;
+var ALFAH_LAST_COL = 20;
 var ALFAH_FONT = 8;
-var ALFAH_WIDTHS = [60, 62, 64, 74, 100, 84, 68, 58, 38, 48, 80, 70, 36, 40, 48, 44, 78, 78, 320];
+var ALFAH_WIDTHS = [60, 62, 64, 74, 100, 84, 68, 58, 38, 48, 80, 70, 36, 40, 48, 44, 78, 78, 320, 220];
 var ALFAH_PALLETS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P18", "P19", "P20"];
 var ALFAH_MAIL_KEY = "alfah_mail_primed_v3";
 var ALFAH_BOX_KEY = "alfah_mail_box";
@@ -1169,12 +1170,12 @@ function alfahPaintChase_(sheet) {
 
 function alfahFitExtraCols_(sheet, rows) {
   if (!rows) return;
-  var extra = sheet.getRange(3, ALFAH_MAILAT_COL, rows, 3);
+  var extra = sheet.getRange(3, ALFAH_MAILAT_COL, rows, ALFAH_LAST_COL - ALFAH_MAILAT_COL + 1);
   extra.setFontFamily("Arial");
   extra.setFontSize(ALFAH_FONT);
   extra.setVerticalAlignment("middle");
   sheet.getRange(3, ALFAH_MAILAT_COL, rows, 2).setHorizontalAlignment("center").setWrap(true);
-  sheet.getRange(3, ALFAH_TEXT_COL, rows, 1).setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP).setHorizontalAlignment("left");
+  sheet.getRange(3, ALFAH_TEXT_COL, rows, ALFAH_LAST_COL - ALFAH_TEXT_COL + 1).setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP).setHorizontalAlignment("left");
 }
 
 function alfahScanMail() {
@@ -1365,8 +1366,8 @@ function alfahFitRejectCols_(sheet) {
   sheet.setColumnWidth(ALFAH_SORTED_COL, 56);
   sheet.setColumnWidth(ALFAH_PALLET_COL, 64);
   if (!String(sheet.getRange(2, ALFAH_LAST_COL).getValue() || "")) {
-    var extraHead = sheet.getRange(2, ALFAH_MAILAT_COL, 1, 3);
-    extraHead.setValues([["Letzte Mail", "Nachfrage", "Mail-Text"]]);
+    var extraHead = sheet.getRange(2, ALFAH_MAILAT_COL, 1, ALFAH_LAST_COL - ALFAH_MAILAT_COL + 1);
+    extraHead.setValues([["Letzte Mail", "Nachfrage", "Mail-Text", "Notizen"]]);
     extraHead.setBackground(ALFAH_REJECT_RED).setFontColor("#ffffff").setFontWeight("bold").setFontSize(ALFAH_FONT).setFontFamily("Arial").setHorizontalAlignment("center").setVerticalAlignment("middle").setWrap(true);
     var w;
     for (w = ALFAH_MAILAT_COL; w <= ALFAH_LAST_COL; w++) sheet.setColumnWidth(w, ALFAH_WIDTHS[w - 1]);
@@ -1693,8 +1694,8 @@ var WM_GID = 891953845;
 var WM_TAB = "WM";
 var WM_TITLE = "WM Retouren";
 var WM_GREEN = "#18884a";
-var WM_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info"];
-var WM_WIDTHS = [72, 78, 132, 120, 72, 84, 92, 76, 72, 96];
+var WM_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info", "Notizen"];
+var WM_WIDTHS = [72, 78, 132, 120, 72, 84, 92, 76, 72, 96, 200];
 
 function wmBook_() {
   return SpreadsheetApp.openById(ALFAH_SHEET_ID);
@@ -1978,8 +1979,8 @@ var AAG_GID = 0;
 var AAG_TAB = "KNOLL / AAG";
 var AAG_TITLE = "KNOLL / AAG Retouren";
 var AAG_NAVY = "#00244e";
-var AAG_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info"];
-var AAG_WIDTHS = [72, 78, 132, 120, 72, 84, 92, 76, 72, 96];
+var AAG_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info", "Notizen"];
+var AAG_WIDTHS = [72, 78, 132, 120, 72, 84, 92, 76, 72, 96, 200];
 
 function aagBook_() {
   return SpreadsheetApp.openById(ALFAH_SHEET_ID);
@@ -2138,8 +2139,8 @@ var STA_GID = 441953307;
 var STA_TAB = "STA";
 var STA_TITLE = "STA Retouren";
 var STA_BLUE = "#1d4ed8";
-var STA_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info"];
-var STA_WIDTHS = [110, 90, 140, 180, 90, 110, 92, 76, 90, 160];
+var STA_HEADERS = ["Auftrag", "Stock-ID", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer", "Info", "Notizen"];
+var STA_WIDTHS = [110, 90, 140, 180, 90, 110, 92, 76, 90, 160, 200];
 
 function staBook_() {
   return SpreadsheetApp.openById(ALFAH_SHEET_ID);
