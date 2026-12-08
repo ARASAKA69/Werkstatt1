@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol <-> NB Panel API Bridge
 // @namespace    https://carol.autohero.com/
-// @version      1.0.3
+// @version      1.0.4
 // @description  Stellt Fahrzeugdaten (Fahrzeugname, VIN, Carol-Status, Position) aus Carol live im NB Panel bereit
 // @match        *://carol.autohero.com/*
 // @match        *://script.google.com/*
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var BRIDGE_VERSION = '1.0.3';
+  var BRIDGE_VERSION = '1.0.4';
   var KEY_HB = 'nbp_carol_hb_v1';
   var KEY_PING = 'nbp_carol_ping_v1';
   var KEY_REQ = 'nbp_carol_req_v1';
@@ -27,7 +27,7 @@
   var KEY_CAPTURED_Q = 'nbp_carol_captured_q_v2';
   var KEY_BUILT_Q = 'nbp_carol_built_q_v4';
   var HB_ALIVE_MS = 180000;
-  var CACHE_TTL_MS = 20 * 60 * 1000;
+  var CACHE_TTL_MS = 5 * 60 * 1000;
   var MAX_CACHE_ITEMS = 300;
   var MAX_RES_ITEMS = 40;
   var MAX_LOG_ITEMS = 160;
