@@ -1348,19 +1348,16 @@ function onEdit(e) {
         try { sheet.getRange(invalidRows[j], archCol).setValue(false); } catch (eInv) {}
       }
       if (items.length) {
-        const ss = getMainSS();
-        if (ss) {
-          const lock = LockService.getScriptLock();
-          if (lock.tryLock(3000)) {
-            try {
-              processCheckedDashboardArchives_(ss, Date.now() + 18000, 15);
-            } catch (eArch) {
-              try { logDebug("Dashboard archive onEdit error: " + eArch); } catch (eLog) {}
-            } finally {
-              try { lock.releaseLock(); } catch (eRel) {}
-            }
-          }
+        for (let k = 0; k < items.length; k++) {
+          try { sheet.getRange(items[k].row, archCol).setValue(false); } catch (eClr) {}
         }
+        try {
+          SpreadsheetApp.getActive().toast(
+            "Archivierung nur automatisch ab 22:00 (Status Fertiggestellt / B2A1).",
+            "Archivieren",
+            8
+          );
+        } catch (eToast) {}
         return;
       }
     }
@@ -2004,15 +2001,6 @@ function processQueue() {
   const runStartTime = Date.now();
   const deadlineMs = runStartTime + QUEUE_TIME_BUDGET_MS;
   const tagesState = createLazyTageslisteMap_(null);
-  const archLock = LockService.getScriptLock();
-  if (archLock.tryLock(QUEUE_LOCK_WAIT_MS)) {
-    try {
-      const ssArch = getMainSS();
-      if (ssArch) processCheckedDashboardArchives_(ssArch, deadlineMs, ARCHIVE_BATCH_CHUNK_SIZE);
-    } finally {
-      try { archLock.releaseLock(); } catch (e) {}
-    }
-  }
   const MAX_LOCK_CYCLES = 40;
   for (let k = 0; k < MAX_LOCK_CYCLES; k++) {
     if (Date.now() > deadlineMs) break;
@@ -2178,12 +2166,9 @@ function runQueueProcessor(tagesMapOrState, runStartTime) {
       }
 
       if (action === "ARCHIVE") {
-        const queueRowNum = parseInt(data[i][2], 10) || 0;
-        const ok = processDashboardArchiveFromQueue_(ss, snapshotKey, effectiveEntryId, queueRowNum);
-        const stVal = ok ? "DONE" : "ERROR: archive failed";
-        queue.getRange(i + 1, 7).setValue(stVal);
-        statusCol[i - 1] = [stVal];
-        if (ok && dashEidSet && effectiveEntryId) delete dashEidSet[String(effectiveEntryId).trim()];
+        clearDashboardArchiveCheckbox_(ss, snapshotKey, effectiveEntryId, parseInt(data[i][2], 10) || 0);
+        queue.getRange(i + 1, 7).setValue("DONE: Archiv nur ab 22:00 (Fertiggestellt/B2A1)");
+        statusCol[i - 1] = ["DONE: Archiv nur ab 22:00 (Fertiggestellt/B2A1)"];
         continue;
       }
 
@@ -3116,33 +3101,14 @@ function processCheckedDashboardArchives_(ss, deadlineMs, maxChunkSize) {
 }
 
 function runArchiveCheckedDashboardNow() {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) {
-    try { SpreadsheetApp.getUi().alert("Anderer Script-Lauf aktiv – bitte kurz warten und erneut starten."); } catch (e) {}
-    return { ok: false };
-  }
   try {
-    const ss = getMainSS();
-    if (!ss) return { ok: false };
-    const summary = processCheckedDashboardArchives_(ss, Date.now() + QUEUE_TIME_BUDGET_MS, ARCHIVE_BATCH_CHUNK_SIZE);
-    try {
-      SpreadsheetApp.getUi().alert(
-        "Archivierung abgeschlossen:\n" +
-          "Einträge: " + summary.entries + "\n" +
-          "Verschobene Zeilen gesamt: " + summary.totalMoved + "\n" +
-          "Dashboard: " + summary.dashboardMoved +
-          " | NB: " + summary.nbMoved +
-          " | Exit: " + summary.inputExitMoved +
-          " | QC: " + summary.inputQCMoved +
-          " | ME: " + summary.inputMeMoved +
-          " | LA: " + summary.inputLaMoved +
-          (summary.remaining > 0 ? "\nRest (nächster Lauf): " + summary.remaining : "")
-      );
-    } catch (eUi) {}
-    return { ok: true, summary: summary };
-  } finally {
-    try { lock.releaseLock(); } catch (eRel) {}
-  }
+    SpreadsheetApp.getUi().alert(
+      "Manuelle Dashboard-Archivierung ist deaktiviert.\n\n" +
+        "Archivierung läuft nur automatisch ab 22:00\n" +
+        "(Status Fertiggestellt / B2A1)."
+    );
+  } catch (e) {}
+  return { ok: false, disabled: true };
 }
 
 function archiveEntry(stockId, nachbestellungEntryId, options) {

@@ -570,24 +570,14 @@ function uninstallFertiggestelltArchiveTrigger() {
 }
 
 function runFertiggestelltArchiveNow() {
-  const res = archiveFertiggestelltRows({ manual: true });
   try {
-    if (res && res.ok) {
-      const inputsOther = (res.qcMoved || 0) + (res.meMoved || 0) + (res.laMoved || 0);
-      SpreadsheetApp.getUi().alert(
-        "Archivierung " + (res.hasMore ? "Teil-Durchlauf fertig." : "fertig.") + "\n" +
-          "Dashboard: " + (res.dashMoved || 0) + " Zeilen\n" +
-          "Nachbestellung: " + (res.nbMoved || 0) + " Zeilen\n" +
-          "Input Exit: " + (res.exitMoved || 0) + " Zeilen\n" +
-          "Inputs (QC/ME/LA): " + inputsOther + " Zeilen\n" +
-          "(Status: Fertiggestellt oder B2A1, alle Tabs per EntryID)" +
-          (res.hasMore && res.continued ? "\n\nRest wird automatisch in ca. 2 Min weiter archiviert." : "")
-      );
-    } else {
-      SpreadsheetApp.getUi().alert((res && res.fehler) || "Archivierung hat nicht geklappt.");
-    }
+    SpreadsheetApp.getUi().alert(
+      "Manuelle Archivierung ist deaktiviert.\n\n" +
+        "Archivierung läuft nur automatisch ab 22:00\n" +
+        "(Status Fertiggestellt / B2A1)."
+    );
   } catch (e) {}
-  return res;
+  return { ok: false, disabled: true };
 }
 
 function ensureFertiggestelltArchiveTrigger_() {
