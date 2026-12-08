@@ -118,7 +118,7 @@
   var NB_COLS = [
     { key: "datumMs", label: "Datum", get: function (r) { return r.f.datum; }, sort: function (r) { return r.datumMs || 0; } },
     { key: "daysOpen", label: "Tage", num: true, html: function (r) { return daysHtml(r.daysOpen, r); }, sort: function (r) { return r.daysOpen == null ? -1 : r.daysOpen; } },
-    { key: "stockId", label: "Stock ID", html: function (r) { return stockBadge(r.f.stockId); }, sort: function (r) { return r.f.stockId; } },
+    { key: "stockId", label: "Stock ID", html: function (r) { return stockCell(r.f.stockId); }, sort: function (r) { return r.f.stockId; } },
     { key: "art", label: "Art", html: function (r) { return chip("art", r.f.art); }, sort: function (r) { return norm(r.f.art); } },
     { key: "besteller", label: "Besteller", p: 2, get: function (r) { return r.f.besteller; } },
     { key: "ersatzteil", label: "Ersatzteil", wrap: true, get: function (r) { return r.f.ersatzteil; } },
@@ -163,10 +163,41 @@
   function thBadge(label, key, arrow) {
     return "<span class=\"th-badge h-" + (TH_TONES[key] || "gray") + "\">" + esc(label) + (arrow ? "<i>" + arrow + "</i>" : "") + "</span>";
   }
+  function normStock(v) {
+    return String(v == null ? "" : v).trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  }
   function stockBadge(s, size) {
     if (!s) return "";
-    return "<button type=\"button\" class=\"stock-badge" + (size ? " " + size : "") + "\" data-copy=\"" + esc(s) + "\" title=\"Klicken zum Kopieren\">" +
+    return "<button type=\"button\" class=\"stock-badge" + (size ? " " + size : "") + "\" data-copy=\"" + esc(s) + "\" title=\"Stock ID kopieren\">" +
       "<span>" + esc(s) + "</span><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"9\" y=\"9\" width=\"11\" height=\"11\" rx=\"2\"/><path d=\"M5 15V5a1 1 0 0 1 1-1h9\"/></svg></button>";
+  }
+  function vinBadge(vin, size) {
+    if (!vin) return "";
+    return "<button type=\"button\" class=\"vin-badge" + (size ? " " + size : "") + "\" data-copy=\"" + esc(vin) + "\" title=\"VIN kopieren\">" +
+      "<span class=\"vin-label\">VIN</span><span>" + esc(vin) + "</span><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"9\" y=\"9\" width=\"11\" height=\"11\" rx=\"2\"/><path d=\"M5 15V5a1 1 0 0 1 1-1h9\"/></svg></button>";
+  }
+  function stockStatsOf(s) {
+    var k = normStock(s);
+    if (!k || !S.data || !S.data.idx || !S.data.idx.stockStats) return null;
+    return S.data.idx.stockStats[k] || null;
+  }
+  function stockCountBadge(s, size) {
+    var st = stockStatsOf(s);
+    if (!st || !st.total) return "";
+    var cls = "stock-cnt" + (size ? " " + size : "") + (st.total >= 4 ? " high" : st.total >= 2 ? " multi" : "");
+    var tip = st.total + "x im NB Panel eingetragen";
+    var parts = [];
+    if (st.nbCount) parts.push("Nachbestellung: " + st.nbCount);
+    var secKeys = Object.keys(st.bySec || {});
+    if (secKeys.length) {
+      parts.push("Input: " + secKeys.map(function (k) { return k + " (" + st.bySec[k] + ")"; }).join(", "));
+    }
+    if (parts.length) tip += " · " + parts.join(" · ");
+    return "<span class=\"" + cls + "\" title=\"" + esc(tip) + "\">" + st.total + "x</span>";
+  }
+  function stockCell(s, size) {
+    if (!s) return "";
+    return "<span class=\"stock-wrap\">" + stockBadge(s, size) + stockCountBadge(s, size) + "</span>";
   }
   function copyText(text) {
     var ok = false;
@@ -222,15 +253,15 @@
     $("loadBar").classList.toggle("on", pending > 0);
   }
 
-  function call(fn, args, ok, fail) {
-    busyBar(1);
+  function call(fn, args, ok, fail, silent) {
+    if (!silent) busyBar(1);
     var isWrite = fn !== "getPanelData";
     if (isWrite) {
       S.writes++;
       S.writeSeq++;
     }
     var end = function () {
-      busyBar(-1);
+      if (!silent) busyBar(-1);
       if (isWrite) {
         S.writes--;
         S.writeSeq++;
@@ -256,6 +287,7 @@
 
   var CACHE_KEY = "nbp_cache_v1";
   var AUTO_MS = 60000;
+  var AUTO_SEC = Math.round(AUTO_MS / 1000);
 
   function readCache() {
     try {
@@ -275,17 +307,17 @@
 
   function stampLine() {
     var chip = $("liveChip");
-    chip.classList.remove("loading", "live", "cache");
+    chip.classList.remove("syncing", "live", "cache");
     if (!S.data) {
-      chip.classList.add("loading");
-      $("loadedAt").textContent = "Lade Daten…";
+      chip.classList.add("syncing");
+      $("loadedAt").textContent = "Lade…";
       return;
     }
-    if (S.busy) chip.classList.add("loading");
+    if (S.busy) chip.classList.add("syncing");
     else chip.classList.add(S.fromCache ? "cache" : "live");
     var clock = S.data.loadedClock || S.data.loadedAt;
-    $("loadedAt").textContent = (S.busy ? "Synchronisiere · " : S.fromCache ? "Cache · " : "Live · ") + clock;
-    chip.title = "Stand " + S.data.loadedAt + " · automatisch alle 60 Sekunden";
+    $("loadedAt").textContent = (S.busy ? "Sync · " : S.fromCache ? "Cache · " : "Live · ") + clock;
+    chip.title = "Stand " + S.data.loadedAt + " · automatisch alle " + AUTO_SEC + " Sekunden";
   }
 
   function load(manual) {
@@ -300,13 +332,13 @@
     var btn = $("btnRefresh");
     if (manual) {
       btn.disabled = true;
-      btn.classList.add("loading");
+      btn.classList.add("syncing");
     }
     stampLine();
     var done = function () {
       S.busy = false;
       btn.disabled = false;
-      btn.classList.remove("loading");
+      btn.classList.remove("syncing");
       stampLine();
       if (S.reloadQueued && S.writes === 0) {
         var m = S.manualQueued;
@@ -332,7 +364,7 @@
       done();
       stampLine();
       if (!S.data) $("view").innerHTML = "<div class=\"empty\">Daten konnten nicht geladen werden.</div>";
-    });
+    }, !manual && !!S.data);
   }
 
   function uiLocked() {
@@ -445,6 +477,13 @@
   function prepare(d) {
     var byEid = {};
     var byStock = {};
+    var stockStats = {};
+    function ensureStat(sid) {
+      var k = normStock(sid);
+      if (!k) return null;
+      if (!stockStats[k]) stockStats[k] = { total: 0, nbCount: 0, inputCount: 0, bySec: {}, eids: {}, extraNoEid: 0 };
+      return stockStats[k];
+    }
     for (var s = 0; s < d.sections.length; s++) {
       var sec = d.sections[s];
       for (var i = 0; i < sec.rows.length; i++) {
@@ -452,6 +491,13 @@
         r.sec = sec.key;
         if (r.entryId) byEid[r.entryId] = r;
         (byStock[r.stockId] = byStock[r.stockId] || []).push(r);
+        var stIn = ensureStat(r.stockId);
+        if (stIn) {
+          stIn.inputCount++;
+          stIn.bySec[sec.label] = (stIn.bySec[sec.label] || 0) + 1;
+          if (r.entryId) stIn.eids[r.entryId] = true;
+          else stIn.extraNoEid++;
+        }
       }
     }
     var nbByStock = {};
@@ -460,8 +506,20 @@
       x.group = groupOf(x.f.status);
       x.source = x.entryId ? byEid[x.entryId] || null : null;
       (nbByStock[x.f.stockId] = nbByStock[x.f.stockId] || []).push(x);
+      var stNb = ensureStat(x.f.stockId);
+      if (stNb) {
+        stNb.nbCount++;
+        if (x.entryId) stNb.eids[x.entryId] = true;
+        else stNb.extraNoEid++;
+      }
     }
-    d.idx = { inputByEid: byEid, inputByStock: byStock, nbByStock: nbByStock };
+    Object.keys(stockStats).forEach(function (k) {
+      var st = stockStats[k];
+      st.total = Object.keys(st.eids).length + st.extraNoEid;
+      delete st.eids;
+      delete st.extraNoEid;
+    });
+    d.idx = { inputByEid: byEid, inputByStock: byStock, nbByStock: nbByStock, stockStats: stockStats };
   }
 
   function sectionByKey(k) {
@@ -771,7 +829,7 @@
     var cols = [
       { l: "Datum", k: "datumMs", v: function (r) { return esc(r.datum); } },
       { l: "Tage", k: "daysOpen", num: true, v: function (r) { return r.days == null ? "" : "<span class=\"days\">" + r.days + "</span>"; } },
-      { l: "Stock ID", k: "stockId", v: function (r) { return stockBadge(r.stockId); } },
+      { l: "Stock ID", k: "stockId", v: function (r) { return stockCell(r.stockId); } },
       { l: "ET", k: "et", p: 2, v: function (r) { return esc(r.et); } },
       { l: "Art", k: "art", v: function (r) { return chip("art", r.art); } },
       { l: "Grund", k: "grund", wrap: true, v: function (r) { return esc(r.grund); } },
@@ -813,17 +871,403 @@
     }
   }
 
-  function showDrawer(stock, sub, html) {
-    $("drawerTitle").innerHTML = stockBadge(stock, "lg");
+  var CAROL_CACHE_KEY = "nbp_carol_cache_v1";
+  var CAROL_TTL_MS = 15 * 60 * 1000;
+  var CAROL = {
+    installed: false,
+    alive: false,
+    version: "",
+    carolVersion: "",
+    carolUrl: "",
+    hbAgeMs: null,
+    authOk: false,
+    hasAuth: false,
+    workshops: [],
+    cacheCount: 0,
+    cache: {},
+    loading: {},
+    errors: {},
+    reqSeq: 0,
+    pending: {},
+    handledRes: {},
+    logs: [],
+    logIds: {},
+    logOpen: false
+  };
+
+  function fmtLogTime(ts) {
+    var d = new Date(ts || Date.now());
+    function p(n, l) {
+      var s = String(n);
+      while (s.length < (l || 2)) s = "0" + s;
+      return s;
+    }
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()) + "." + p(d.getMilliseconds(), 3);
+  }
+
+  function addCarolLog(level, src, msg, detail) {
+    var entry = {
+      id: "p_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+      ts: Date.now(),
+      level: level || "info",
+      src: src || "PANEL",
+      msg: String(msg || ""),
+      detail: detail ? String(detail) : ""
+    };
+    CAROL.logIds[entry.id] = true;
+    CAROL.logs.push(entry);
+    if (CAROL.logs.length > 220) {
+      CAROL.logs = CAROL.logs.slice(CAROL.logs.length - 220);
+    }
+    if (CAROL.logOpen) renderCarolLogModal();
+  }
+
+  function mergeBridgeLogs(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    var added = false;
+    list.forEach(function (it) {
+      if (!it || !it.id || CAROL.logIds[it.id]) return;
+      CAROL.logIds[it.id] = true;
+      CAROL.logs.push({
+        id: it.id,
+        ts: Number(it.ts) || Date.now(),
+        level: it.level || "info",
+        src: it.src || "BRIDGE",
+        msg: String(it.msg || ""),
+        detail: it.detail ? String(it.detail) : ""
+      });
+      added = true;
+    });
+    if (!added) return;
+    CAROL.logs.sort(function (a, b) { return a.ts - b.ts; });
+    if (CAROL.logs.length > 220) {
+      CAROL.logs = CAROL.logs.slice(CAROL.logs.length - 220);
+    }
+    if (CAROL.logOpen) renderCarolLogModal();
+  }
+
+  function renderCarolLogModal() {
+    var verEl = $("carolBridgeVerBadge");
+    if (verEl) {
+      var vtxt = CAROL.installed ? ("Bridge v" + (CAROL.version || "?")) : "Bridge nicht aktiv";
+      if (CAROL.carolVersion && CAROL.carolVersion !== CAROL.version) vtxt += " · Carol-Tab v" + CAROL.carolVersion;
+      verEl.textContent = vtxt;
+    }
+    var meta = $("carolLogMeta");
+    if (meta) {
+      var pills = [];
+      if (CAROL.installed && CAROL.alive) {
+        pills.push("<span class=\"clog-pill ok\">● Bridge &amp; Carol-Tab verbunden</span>");
+      } else if (CAROL.installed) {
+        pills.push("<span class=\"clog-pill warn\">● Bridge aktiv, kein Carol-Tab</span>");
+      } else {
+        pills.push("<span class=\"clog-pill err\">● Bridge nicht erkannt</span>");
+      }
+      if (CAROL.alive) {
+        if (CAROL.hasAuth) {
+          pills.push("<span class=\"clog-pill " + (CAROL.authOk ? "ok" : "warn") + "\">" + (CAROL.authOk ? "Token gültig" : "Token wird erneuert") + "</span>");
+        } else {
+          pills.push("<span class=\"clog-pill err\">Kein Carol Login-Token</span>");
+        }
+        if (CAROL.hbAgeMs != null) {
+          pills.push("<span class=\"clog-pill\">Heartbeat: vor " + Math.round(CAROL.hbAgeMs / 1000) + "s</span>");
+        }
+        if (CAROL.workshops && CAROL.workshops.length) {
+          pills.push("<span class=\"clog-pill\">Workshops: " + esc(CAROL.workshops.join(", ")) + "</span>");
+        }
+      }
+      pills.push("<span class=\"clog-pill\">Cache: " + Object.keys(CAROL.cache).length + " Panel / " + (CAROL.cacheCount || 0) + " Bridge</span>");
+      if (CAROL.carolUrl) {
+        pills.push("<span class=\"clog-pill\" title=\"" + esc(CAROL.carolUrl) + "\">" + esc(CAROL.carolUrl.replace(/^https?:\/\//i, "")) + "</span>");
+      }
+      meta.innerHTML = pills.join("");
+    }
+    var listEl = $("carolLogList");
+    if (listEl) {
+      if (!CAROL.logs.length) {
+        listEl.innerHTML = "<div class=\"empty\">Noch keine Log-Einträge. Klicke auf <b>Ping</b> oder teste eine Stock ID.</div>";
+      } else {
+        var html = CAROL.logs.map(function (it) {
+          var lvl = (it.level || "info").toLowerCase();
+          var h = "<div class=\"clog-row l-" + esc(lvl) + "\">";
+          h += "<span class=\"clog-ts\">" + esc(fmtLogTime(it.ts)) + "</span>";
+          h += "<span class=\"clog-lvl " + esc(lvl) + "\">" + esc(lvl) + "</span>";
+          h += "<span class=\"clog-src\">" + esc(it.src || "PANEL") + "</span>";
+          h += "<div class=\"clog-msg\">" + esc(it.msg);
+          if (it.detail) h += "<div class=\"clog-det\">" + esc(it.detail) + "</div>";
+          h += "</div></div>";
+          return h;
+        }).join("");
+        listEl.innerHTML = html;
+        listEl.scrollTop = listEl.scrollHeight;
+      }
+    }
+  }
+
+  function openCarolLog() {
+    CAROL.logOpen = true;
+    $("carolLogBack").classList.remove("hidden");
+    $("carolLogModal").classList.remove("hidden");
+    var inp = $("carolTestSid");
+    if (inp && S.drawer && S.drawerStock && !inp.value.trim()) {
+      inp.value = S.drawerStock;
+    }
+    addCarolLog("info", "PANEL", "Diagnose geöffnet", "installed=" + CAROL.installed + " · alive=" + CAROL.alive + " · version=" + (CAROL.version || "-"));
+    postToBridge({ source: "nbp-hud", type: "get_logs" });
+    renderCarolLogModal();
+  }
+
+  function closeCarolLog() {
+    CAROL.logOpen = false;
+    $("carolLogBack").classList.add("hidden");
+    $("carolLogModal").classList.add("hidden");
+  }
+
+  function formatLogsAsText() {
+    var head = [
+      "NB Panel Carol API Log",
+      "Status: installed=" + CAROL.installed + ", alive=" + CAROL.alive + ", bridge=" + (CAROL.version || "-") + ", carolTab=" + (CAROL.carolVersion || "-"),
+      "Auth: hasAuth=" + CAROL.hasAuth + ", authOk=" + CAROL.authOk + ", workshops=" + (CAROL.workshops || []).join(","),
+      "Carol URL: " + (CAROL.carolUrl || "-"),
+      "---"
+    ];
+    var lines = CAROL.logs.map(function (it) {
+      return "[" + fmtLogTime(it.ts) + "] [" + String(it.level || "info").toUpperCase() + "] [" + (it.src || "PANEL") + "] " + it.msg + (it.detail ? " | " + it.detail : "");
+    });
+    return head.concat(lines).join("\n");
+  }
+
+  function loadCarolCache() {
+    try {
+      var raw = localStorage.getItem(CAROL_CACHE_KEY);
+      if (!raw) return;
+      var obj = JSON.parse(raw);
+      if (!obj || typeof obj !== "object") return;
+      var now = Date.now();
+      Object.keys(obj).forEach(function (k) {
+        if (obj[k] && obj[k].fetchedAt && (now - obj[k].fetchedAt) < CAROL_TTL_MS) {
+          CAROL.cache[k] = obj[k];
+        }
+      });
+    } catch (e) {}
+  }
+
+  function saveCarolCache() {
+    try {
+      var keys = Object.keys(CAROL.cache);
+      if (keys.length > 200) {
+        keys.sort(function (a, b) { return (CAROL.cache[a].fetchedAt || 0) - (CAROL.cache[b].fetchedAt || 0); });
+        for (var i = 0; i < keys.length - 200; i++) delete CAROL.cache[keys[i]];
+      }
+      localStorage.setItem(CAROL_CACHE_KEY, JSON.stringify(CAROL.cache));
+    } catch (e) {}
+  }
+
+  function renderCarolChip() {
+    var el = $("carolChip");
+    var txt = $("carolStatusText");
+    if (!el || !txt) return;
+    el.classList.remove("ok", "warn", "off");
+    if (CAROL.installed && CAROL.alive) {
+      el.classList.add("ok");
+      txt.textContent = "Carol API OK";
+      el.title = "Carol API Bridge verbunden · Klicken für Log & Diagnose";
+    } else if (CAROL.installed) {
+      el.classList.add("warn");
+      txt.textContent = "Carol Tab öffnen";
+      el.title = "Tampermonkey-Bridge aktiv, aber kein Carol-Tab geöffnet · Klicken für Log & Diagnose";
+    } else {
+      el.classList.add("off");
+      txt.textContent = "Carol Bridge";
+      el.title = "Carol API Bridge nicht aktiv · Klicken für Log & Diagnose";
+    }
+  }
+
+  function postToBridge(payload) {
+    try { window.postMessage(payload, "*"); } catch (e0) {}
+    try { if (window.parent && window.parent !== window) window.parent.postMessage(payload, "*"); } catch (e1) {}
+    try { if (window.top && window.top !== window && window.top !== window.parent) window.top.postMessage(payload, "*"); } catch (e2) {}
+  }
+
+  function pingCarolBridge(verbose) {
+    if (verbose) addCarolLog("info", "PANEL", "Sende Ping an Carol API Bridge…");
+    postToBridge({ source: "nbp-hud", type: "ping" });
+  }
+
+  function fetchCarolCar(stockId, force) {
+    var sid = normStock(stockId);
+    if (!sid) return;
+    var cached = CAROL.cache[sid];
+    if (!force && cached && (Date.now() - (cached.fetchedAt || 0)) < CAROL_TTL_MS) {
+      addCarolLog("info", "PANEL", "Panel-Cache verwendet für " + sid, (cached.carName || "-") + " · VIN " + (cached.vin || "-"));
+      return;
+    }
+    if (!force && CAROL.loading[sid]) return;
+    if (!CAROL.installed) {
+      addCarolLog("warn", "PANEL", "Lookup " + sid + " wartet: Carol Bridge noch nicht erkannt");
+      pingCarolBridge(false);
+      return;
+    }
+    CAROL.loading[sid] = true;
+    delete CAROL.errors[sid];
+    var reqId = "nbp_" + (++CAROL.reqSeq) + "_" + Date.now();
+    CAROL.pending[reqId] = sid;
+    addCarolLog("info", "PANEL", "Starte Carol Lookup: " + sid + (force ? " (force)" : ""), "reqId=" + reqId);
+    refreshCarolSlots(sid);
+    postToBridge({ source: "nbp-hud", type: "lookup", reqId: reqId, stockId: sid, force: !!force });
+    setTimeout(function () {
+      if (!CAROL.pending[reqId]) return;
+      delete CAROL.pending[reqId];
+      delete CAROL.loading[sid];
+      if (!CAROL.cache[sid]) CAROL.errors[sid] = "Carol antwortet nicht";
+      addCarolLog("err", "PANEL", "Timeout (19s) bei Carol Lookup: " + sid, "reqId=" + reqId);
+      refreshCarolSlots(sid);
+    }, 19000);
+  }
+
+  function carolBadgesHtml(info) {
+    if (!info) return "";
+    var h = "<div class=\"carol-badges\">";
+    if (info.stateLabel) {
+      h += "<span class=\"carol-pill c-" + esc(info.stateTone || "gray") + "\">" + esc(info.stateLabel) + "</span>";
+    }
+    var subs = info.subBadges && info.subBadges.length ? info.subBadges : (info.subBadge ? [{ text: info.subBadge, tone: info.isB2a1 ? "b2a1" : "blue" }] : []);
+    subs.forEach(function (sb) {
+      if (!sb || !sb.text) return;
+      h += "<span class=\"carol-pill c-" + esc(sb.tone || "blue") + "\">" + esc(sb.text) + "</span>";
+    });
+    return h + "</div>";
+  }
+
+  function carolPosHtml(pos) {
+    if (!pos) return "<span class=\"muted\">–</span>";
+    var cls = /retail\s*ready/i.test(pos) ? "pos-badge" : "pos-badge neutral";
+    return "<span class=\"" + cls + "\">" + esc(pos) + "</span>";
+  }
+
+  function carolSectionInnerHtml(stockId) {
+    var sid = normStock(stockId);
+    var info = CAROL.cache[sid];
+    var loading = !!CAROL.loading[sid];
+    var err = CAROL.errors[sid];
+    var carolUrl = (info && info.carolUrl) || ("https://carol.autohero.com/de-DE/refurbishment?rsv=" + encodeURIComponent(sid));
+    var h = "<div class=\"carol-sec-head\"><h4>Carol Status & Fahrzeug</h4><div class=\"carol-sec-actions\">";
+    h += "<button type=\"button\" class=\"carol-mini-btn\" data-carol-log=\"1\" title=\"Carol API Log öffnen\">Log</button>";
+    h += "<button type=\"button\" class=\"carol-mini-btn\" data-carol-refresh=\"" + esc(sid) + "\" title=\"Aus Carol neu laden\">↻</button>";
+    h += "<a class=\"carol-mini-btn\" href=\"" + esc(carolUrl) + "\" target=\"_blank\" rel=\"noopener\">Carol ↗</a>";
+    h += "</div></div>";
+    if (info) {
+      h += "<div class=\"carol-card" + (info.isB2a1 ? " b2a1" : "") + "\">";
+      var pairs = [];
+      pairs.push(["Carol Status", carolBadgesHtml(info) || "<span class=\"muted\">–</span>", true, true]);
+      pairs.push(["Position des Fahrzeugs", carolPosHtml(info.position), true]);
+      if (info.carName) pairs.push(["Fahrzeug", "<span class=\"strong\">" + esc(info.carName) + "</span>", true]);
+      if (info.vin) pairs.push(["VIN", vinBadge(info.vin), true, true]);
+      if (info.refurbNumber) pairs.push(["Refurbishment n°", info.refurbNumber]);
+      if (info.mainWorkshop || info.currentLocation) {
+        pairs.push(["Standort", info.currentLocation || info.mainWorkshop]);
+      }
+      h += kv(pairs, true);
+      if (loading) h += "<div class=\"muted small\" style=\"margin-top:6px\">Aktualisiere aus Carol…</div>";
+      h += "</div>";
+      return h;
+    }
+    if (loading) {
+      h += "<div class=\"carol-card\"><span class=\"muted\">Lade Fahrzeugdaten aus Carol…</span></div>";
+      return h;
+    }
+    if (!CAROL.installed) {
+      h += "<div class=\"carol-card\"><span class=\"muted\">Carol API Bridge nicht aktiv. Tampermonkey-Skript <b>carol-nb-panel-bridge.user.js</b> installieren.</span></div>";
+      return h;
+    }
+    if (!CAROL.alive) {
+      h += "<div class=\"carol-card\"><div style=\"display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap\"><span class=\"muted\">Kein Carol-Tab geöffnet.</span><a class=\"carol-mini-btn\" href=\"https://carol.autohero.com/de-DE/refurbishment\" target=\"_blank\" rel=\"noopener\">Carol öffnen ↗</a></div></div>";
+      return h;
+    }
+    if (err) {
+      h += "<div class=\"carol-card err\"><span>" + esc(err) + "</span></div>";
+      return h;
+    }
+    h += "<div class=\"carol-card\"><span class=\"muted\">Noch keine Carol-Daten geladen.</span></div>";
+    return h;
+  }
+
+  function updateDrawerCarol(stockId) {
+    var sid = normStock(stockId);
+    if (!S.drawer || normStock(S.drawerStock) !== sid) return;
+    var info = CAROL.cache[sid];
+    var loading = !!CAROL.loading[sid];
+    var vinSlot = $("drawerVinSlot");
+    if (vinSlot) {
+      if (info && info.vin) vinSlot.innerHTML = vinBadge(info.vin, "lg");
+      else if (loading) vinSlot.innerHTML = "<span class=\"vin-loading\">VIN lädt…</span>";
+      else vinSlot.innerHTML = "";
+    }
+    var carEl = $("drawerCarName");
+    if (carEl) carEl.textContent = info && info.carName ? info.carName : "";
+    var headEl = $("drawerCarolHead");
+    if (headEl) headEl.innerHTML = info ? carolBadgesHtml(info) : (loading ? "<span class=\"vin-loading\">Carol…</span>" : "");
+    var secEl = $("drawerCarolSec");
+    if (secEl) secEl.innerHTML = carolSectionInnerHtml(sid);
+  }
+
+  function updateNewStockPreview(stockId) {
+    var box = $("new_carolBox");
+    if (!box) return;
+    var sid = normStock(stockId);
+    if (!sid || sid.length < 5) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    var st = stockStatsOf(sid);
+    var info = CAROL.cache[sid];
+    var loading = !!CAROL.loading[sid];
+    if (!st && !info && !loading) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    box.classList.toggle("b2a1", !!(info && info.isB2a1));
+    var h = "";
+    if (st && st.total) {
+      h += "<div class=\"new-carol-row\">" + stockCountBadge(sid) + "<span class=\"small\">Bereits <b>" + st.total + "x</b> im NB Panel eingetragen</span></div>";
+    }
+    if (info) {
+      h += "<div class=\"new-carol-row\">";
+      if (info.carName) h += "<span class=\"strong\">" + esc(info.carName) + "</span>";
+      if (info.vin) h += vinBadge(info.vin);
+      h += "</div>";
+      h += "<div class=\"new-carol-row\">" + carolBadgesHtml(info) + (info.position ? carolPosHtml(info.position) : "") + "</div>";
+    } else if (loading) {
+      h += "<div class=\"muted small\">Lade Carol-Daten…</div>";
+    }
+    box.innerHTML = h;
+  }
+
+  function refreshCarolSlots(sid) {
+    updateDrawerCarol(sid);
+    var ns = $("new_stockId");
+    if (ns && normStock(ns.value) === sid) updateNewStockPreview(sid);
+  }
+
+  function showDrawer(stock, sub, html, keep) {
+    var sid = normStock(stock);
+    S.drawerStock = sid;
+    $("drawerTitle").innerHTML = stockBadge(stock, "lg") + stockCountBadge(stock, "lg") + "<span id=\"drawerVinSlot\"></span><span id=\"drawerCarName\" class=\"car-title\"></span>";
     $("drawerSub").textContent = sub || "";
     $("drawerBody").innerHTML = html;
     $("drawer").classList.remove("hidden");
     $("drawerBack").classList.remove("hidden");
     growAll($("drawerBody"));
     updArtRequired("ed_");
+    updateDrawerCarol(sid);
+    if (!keep && sid) fetchCarolCar(sid, false);
   }
   function closeDrawer() {
     S.drawer = null;
+    S.drawerStock = "";
     $("drawer").classList.add("hidden");
     $("drawerBack").classList.add("hidden");
   }
@@ -968,6 +1412,7 @@
     h += "<button type=\"button\" class=\"btn\" id=\"nbSave\">Speichern</button></div>";
     h += "</div></div><div class=\"dcol\">";
 
+    h += "<div class=\"sec\" id=\"drawerCarolSec\">" + carolSectionInnerHtml(r.f.stockId) + "</div>";
     if (d.nb.nbcLabels.length) {
       var p = d.nb.nbcLabels.map(function (l, j) { return [l, r.nbc[j]]; });
       h += "<div class=\"sec\"><h4>NBC <span class=\"badge-ro\">nur Info</span></h4>" + kv(p, true) + "</div>";
@@ -992,7 +1437,7 @@
     }
     h += relatedHtml(r.f.stockId, r.entryId);
     h += "</div></div>";
-    showDrawer(r.f.stockId, (r.f.art || "") + (r.f.ersatzteil ? " · " + r.f.ersatzteil : ""), h);
+    showDrawer(r.f.stockId, (r.f.art || "") + (r.f.ersatzteil ? " · " + r.f.ersatzteil : ""), h, keep);
     if (!keep) $("drawerBody").scrollTop = 0;
 
     $("nbSave").onclick = function () {
@@ -1095,7 +1540,8 @@
         "bei <b>Nein</b> oder <b>Diagnose</b> nicht.</div></div>";
       h += fsec(++n, "Fahrzeug", "Um welches Auto geht es?",
         fld("Stock ID", { req: true, hint: "z. B. EY62534 – wird automatisch groß geschrieben." },
-          "<input id=\"" + prefix + "stockId\" class=\"mono\" autocomplete=\"off\" placeholder=\"EY62534\" style=\"text-transform:uppercase\">"));
+          "<input id=\"" + prefix + "stockId\" class=\"mono\" autocomplete=\"off\" placeholder=\"EY62534\" style=\"text-transform:uppercase\">") +
+        "<div id=\"" + prefix + "carolBox\" class=\"new-carol-preview hidden\"></div>");
     }
     var b2 = fld("ET / Diagnose", { req: true, div: true, hint: "<b>Ja</b> = Ersatzteil nötig → Nachbestellung · <b>Nein</b> = kein Teil nötig · <b>Diagnose</b> = erst prüfen" },
       chipPicker(prefix + "et", o.et && o.et.length ? o.et : ["Ja", "Nein", "Diagnose"], c.et, false, ET_TONES));
@@ -1218,6 +1664,18 @@
       trs[i].onclick = function () { openInput(sec, rows[Number(this.getAttribute("data-i"))]); };
     }
     $("new_clear").onclick = function () { clearDirty("view", "new_"); renderSection(key); };
+    var nsEl = $("new_stockId");
+    if (nsEl) {
+      var nsTimer = null;
+      nsEl.addEventListener("input", function () {
+        var sid = normStock(nsEl.value);
+        updateNewStockPreview(sid);
+        clearTimeout(nsTimer);
+        if (sid.length >= 6) {
+          nsTimer = setTimeout(function () { fetchCarolCar(sid, false); }, 450);
+        }
+      });
+    }
     $("new_save").onclick = function () {
       var form = readInputForm(sec, "new_", true, {});
       if (!form.stockId) return toast("Stock ID fehlt.", "err");
@@ -1228,6 +1686,7 @@
         toast(form.stockId.toUpperCase() + " eingetragen (Zeile " + res.row + ")" + nbMsg(res.nb) + (res.ziel ? " · Repair Status: " + res.ziel : ""), "ok");
         var el = $("new_stockId");
         if (el) el.value = "";
+        updateNewStockPreview("");
         ["grund", "bemerkung"].forEach(function (k) { var e = $("new_" + k); if (e) { e.value = ""; autoGrow(e); } });
         btn.disabled = false;
         btn.textContent = "Eintragen";
@@ -1272,6 +1731,7 @@
     var h = "<div class=\"dgrid\"><div class=\"dcol\">";
     h += "<div class=\"sec\"><h4>Bearbeiten</h4>" + inputFormHtml(sec, "ed_", r, false) + "</div>";
     h += "</div><div class=\"dcol\">";
+    h += "<div class=\"sec\" id=\"drawerCarolSec\">" + carolSectionInnerHtml(r.stockId) + "</div>";
     h += "<div class=\"sec\"><h4>Eintrag</h4>" + kv([
       ["Datum", r.datum + (r.days != null ? "  ·  vor " + r.days + " Tagen" : "")],
       ["Bereich", sec.label],
@@ -1287,7 +1747,7 @@
     if (nb) h += "<div class=\"sec\"><h4>Nachbestellung</h4>" + miniNb(nb) + "</div>";
     h += relatedHtml(r.stockId, r.entryId);
     h += "</div></div>";
-    showDrawer(r.stockId, sec.label + " · " + (r.et || ""), h);
+    showDrawer(r.stockId, sec.label + " · " + (r.et || ""), h, keep);
     if (!keep) $("drawerBody").scrollTop = 0;
     $("ed_save").onclick = function () {
       var patch = readInputForm(sec, "ed_", false, r);
@@ -1310,17 +1770,139 @@
   }
 
   $("btnRefresh").onclick = function () { load(true); };
+  $("carolChip").onclick = function () {
+    openCarolLog();
+  };
+  $("carolLogClose").onclick = closeCarolLog;
+  $("carolLogBack").onclick = closeCarolLog;
+  $("carolPingBtn").onclick = function () {
+    pingCarolBridge(true);
+    postToBridge({ source: "nbp-hud", type: "get_logs" });
+  };
+  $("carolTestBtn").onclick = function () {
+    var inp = $("carolTestSid");
+    var sid = normStock(inp ? inp.value : "");
+    if (!sid) {
+      toast("Bitte eine Stock ID eingeben", "err");
+      return;
+    }
+    if (inp) inp.value = sid;
+    fetchCarolCar(sid, true);
+  };
+  $("carolTestSid").onkeydown = function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("carolTestBtn").click();
+    }
+  };
+  $("carolClearCacheBtn").onclick = function () {
+    CAROL.cache = {};
+    CAROL.errors = {};
+    try { localStorage.removeItem(CAROL_CACHE_KEY); } catch (e) {}
+    addCarolLog("info", "PANEL", "Panel Carol-Cache geleert");
+    postToBridge({ source: "nbp-hud", type: "clear_cache" });
+    renderCarolLogModal();
+    if (S.drawer && S.drawerStock) refreshCarolSlots(S.drawerStock);
+    toast("Carol-Cache geleert", "ok");
+  };
+  $("carolCopyLogsBtn").onclick = function () {
+    if (copyText(formatLogsAsText())) toast("Carol-Logs kopiert", "ok");
+    else toast("Kopieren nicht möglich", "err");
+  };
+  $("carolClearLogsBtn").onclick = function () {
+    CAROL.logs = [];
+    CAROL.logIds = {};
+    postToBridge({ source: "nbp-hud", type: "clear_logs" });
+    renderCarolLogModal();
+  };
   $("sideToggle").onclick = function () { setSide(!document.body.classList.contains("side-collapsed")); };
   try { setSide(localStorage.getItem("nbp_side") === "1"); } catch (e) {}
   $("drawerClose").onclick = closeDrawer;
   $("drawerBack").onclick = closeDrawer;
-  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDrawer(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (CAROL.logOpen) closeCarolLog();
+      else closeDrawer();
+    }
+  });
+
+  window.addEventListener("message", function (e) {
+    var msg = e.data;
+    if (!msg || msg.source !== "nbp-carol-bridge") return;
+    if (msg.type === "status") {
+      var wasInstalled = CAROL.installed;
+      var wasAlive = CAROL.alive;
+      CAROL.installed = !!msg.installed;
+      CAROL.alive = !!msg.carolAlive;
+      CAROL.version = msg.version || CAROL.version || "";
+      CAROL.carolVersion = msg.carolVersion || "";
+      CAROL.carolUrl = msg.carolUrl || "";
+      CAROL.hbAgeMs = typeof msg.hbAgeMs === "number" ? msg.hbAgeMs : null;
+      CAROL.authOk = !!msg.authOk;
+      CAROL.hasAuth = !!msg.hasAuth;
+      CAROL.workshops = Array.isArray(msg.workshops) ? msg.workshops : [];
+      CAROL.cacheCount = Number(msg.cacheCount) || 0;
+      renderCarolChip();
+      if (!wasInstalled && CAROL.installed) {
+        addCarolLog("ok", "PANEL", "Carol API Bridge erkannt (v" + (CAROL.version || "?") + ")", CAROL.alive ? ("Carol-Tab aktiv · " + CAROL.carolUrl) : "Kein Carol-Tab aktiv");
+      } else if (wasAlive !== CAROL.alive) {
+        addCarolLog(CAROL.alive ? "ok" : "warn", "PANEL", CAROL.alive ? "Carol-Tab verbunden" : "Carol-Tab getrennt", CAROL.carolUrl || "");
+      }
+      if (CAROL.logOpen) renderCarolLogModal();
+      if (CAROL.alive && !wasAlive && S.drawer && S.drawerStock) {
+        fetchCarolCar(S.drawerStock, false);
+      }
+      return;
+    }
+    if (msg.type === "logs") {
+      mergeBridgeLogs(msg.logs);
+      return;
+    }
+    if (msg.type === "response") {
+      if (msg.reqId && CAROL.handledRes[msg.reqId]) return;
+      if (msg.reqId) CAROL.handledRes[msg.reqId] = true;
+      var sid = normStock(msg.stockId || (msg.reqId && CAROL.pending[msg.reqId]));
+      if (msg.reqId) delete CAROL.pending[msg.reqId];
+      if (!sid) return;
+      delete CAROL.loading[sid];
+      if (msg.ok && msg.data) {
+        CAROL.cache[sid] = msg.data;
+        delete CAROL.errors[sid];
+        saveCarolCache();
+        addCarolLog(
+          "ok",
+          "PANEL",
+          "Carol Daten erhalten: " + sid + (msg.fromBridgeCache ? " (Bridge-Cache)" : ""),
+          (msg.data.carName || "-") + " · VIN=" + (msg.data.vin || "-") + " · Status=" + (msg.data.stateLabel || "-") + " · Pos=" + (msg.data.position || "-")
+        );
+      } else if (msg.error) {
+        CAROL.errors[sid] = msg.error;
+        addCarolLog("err", "PANEL", "Carol Fehler für " + sid + ": " + msg.error);
+      }
+      refreshCarolSlots(sid);
+    }
+  });
 
   var markDirty = function (e) {
     var t = e.target;
     if (t && t.id && /INPUT|SELECT|TEXTAREA/.test(t.tagName)) t.setAttribute("data-dirty", "1");
   };
   document.addEventListener("click", function (e) {
+    var cl = e.target && e.target.closest ? e.target.closest("[data-carol-log]") : null;
+    if (cl) {
+      e.preventDefault();
+      e.stopPropagation();
+      openCarolLog();
+      return;
+    }
+    var rf = e.target && e.target.closest ? e.target.closest("[data-carol-refresh]") : null;
+    if (rf) {
+      e.preventDefault();
+      e.stopPropagation();
+      var sid = rf.getAttribute("data-carol-refresh");
+      if (sid) fetchCarolCar(sid, true);
+      return;
+    }
     var b = e.target && e.target.closest ? e.target.closest("[data-copy]") : null;
     if (!b) return;
     e.preventDefault();
@@ -1359,6 +1941,15 @@
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && Date.now() - (S.lastLoad || 0) > AUTO_MS) load(false);
   });
+
+  var autoHint = $("autoSyncHint");
+  if (autoHint) autoHint.textContent = "Automatisch alle " + AUTO_SEC + " Sek.";
+  loadCarolCache();
+  renderCarolChip();
+  pingCarolBridge();
+  setInterval(function () {
+    if (!CAROL.installed || !CAROL.alive) pingCarolBridge();
+  }, 5000);
 
   resetNbFilter({});
   var cached = readCache();

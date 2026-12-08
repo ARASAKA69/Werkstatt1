@@ -9,7 +9,7 @@
   <?!= include("NBP_Styles"); ?>
 </head>
 <body>
-  <div id="loadBar" class="loadbar on"><span></span></div>
+  <div id="loadBar" class="loadbar"><span></span></div>
   <div class="app">
     <aside class="side">
       <div class="brand">
@@ -39,14 +39,21 @@
           <div id="viewSub" class="top-sub"></div>
         </div>
         <div class="top-actions">
-          <div id="liveChip" class="live-chip loading">
+          <button id="carolChip" class="carol-chip off" type="button" title="Carol API Bridge Status">
             <span class="dot"></span>
-            <span id="loadedAt">Lade Daten…</span>
-          </div>
-          <button id="btnRefresh" class="refresh" type="button" title="Jetzt aktualisieren">
-            <svg class="refresh-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M4 4v4.5h4.5M20 20v-4.5h-4.5"/></svg>
-            <span class="refresh-label">Aktualisieren</span>
+            <span id="carolStatusText">Carol Bridge</span>
           </button>
+          <div id="liveChip" class="live-chip syncing">
+            <span class="dot"></span>
+            <span id="loadedAt">Lade…</span>
+          </div>
+          <div class="refresh-wrap">
+            <button id="btnRefresh" class="refresh" type="button" title="Jetzt aktualisieren">
+              <svg class="refresh-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5"/><path d="M4 4v4.5h4.5M20 20v-4.5h-4.5"/></svg>
+              <span class="refresh-label">Aktualisieren</span>
+            </button>
+            <div id="autoSyncHint" class="refresh-hint"></div>
+          </div>
         </div>
       </header>
       <section id="view" class="view">
@@ -57,14 +64,39 @@
   <div id="drawerBack" class="drawer-back hidden"></div>
   <aside id="drawer" class="drawer hidden">
     <div class="drawer-head">
-      <div>
+      <div class="drawer-head-main">
         <div id="drawerTitle" class="drawer-title"></div>
         <div id="drawerSub" class="muted small"></div>
       </div>
-      <button id="drawerClose" class="btn ghost icon" type="button">✕</button>
+      <div class="drawer-head-right">
+        <div id="drawerCarolHead" class="drawer-carol-head"></div>
+        <button id="drawerClose" class="btn ghost icon" type="button">✕</button>
+      </div>
     </div>
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
+  <div id="carolLogBack" class="clog-back hidden"></div>
+  <section id="carolLogModal" class="clog-modal hidden" aria-label="Carol API Bridge Log">
+    <div class="clog-head">
+      <div class="clog-head-main">
+        <span class="clog-title">Carol API Bridge · Log &amp; Diagnose</span>
+        <span class="brand-ver">Panel v<?= appVersion ?></span>
+        <span id="carolBridgeVerBadge" class="brand-ver">Bridge –</span>
+      </div>
+      <button id="carolLogClose" class="btn ghost icon" type="button">✕</button>
+    </div>
+    <div id="carolLogMeta" class="clog-meta"></div>
+    <div class="clog-bar">
+      <input id="carolTestSid" class="mono" type="text" placeholder="Stock ID testen, z. B. XD96421" autocomplete="off">
+      <button id="carolTestBtn" class="btn" type="button">Testen</button>
+      <button id="carolPingBtn" class="btn ghost" type="button">Ping</button>
+      <a class="btn ghost" href="https://carol.autohero.com/de-DE/refurbishment" target="_blank" rel="noopener">Carol öffnen ↗</a>
+      <button id="carolClearCacheBtn" class="btn ghost" type="button">Cache leeren</button>
+      <button id="carolCopyLogsBtn" class="btn ghost" type="button">Logs kopieren</button>
+      <button id="carolClearLogsBtn" class="btn ghost" type="button">Leeren</button>
+    </div>
+    <div id="carolLogList" class="clog-list"></div>
+  </section>
   <div id="toasts" class="toasts"></div>
   <?!= include("NBP_Script"); ?>
 </body>
