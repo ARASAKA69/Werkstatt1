@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Carol Tagesliste Herausgegeben Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.6
-// @description  Carol Herausgegeben Automatisierung // Tagesliste (ohne Not-Ordered-Sperre)
+// @version      1.7
+// @description  Carol Herausgegeben Automatisierung // Tagesliste (Not ordered bleibt unverändert)
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
 // @match        *://docs.google.com/spreadsheets/*
@@ -500,7 +500,7 @@
                     <div class="dpl-tl-step" id="dpl-tl-step-txt">${currentStepText || 'Bereit für Stock-IDs vom HUD'}</div>
                 </div>
                 <div class="dpl-tl-foot">
-                    <span>Carol Bridge v1.3 · [ESC] Stop</span>
+                    <span>Carol Bridge v1.7 · [ESC] Stop</span>
                     <span>By Arasaka</span>
                 </div>
             `;
@@ -867,6 +867,16 @@
         return s === 'HANDED_OUT' || s === 'SPARE_PARTS_HANDED_OUT';
     }
 
+    function isNotOrderedSpareStatus(status) {
+        const s = String(status || '').trim().toUpperCase();
+        if (!s) return true;
+        return s.indexOf('NOT_ORDERED') !== -1
+            || s.indexOf('NOT ORDERED') !== -1
+            || s.indexOf('UNORDERED') !== -1
+            || s === 'NO_SPARE_PARTS_ORDERED'
+            || s === 'NO_SPARE_PART_ORDERED';
+    }
+
     async function spareSectionsVerdict(refurbishmentId) {
         const data = await gqlOne(
             'refurbishmentDetails',
@@ -960,6 +970,8 @@
 
         const updateBatches = [];
         const createBatches = [];
+        let skippedNotOrdered = 0;
+        let alreadyHandedOut = 0;
         byEntity.forEach((entityItems) => {
             const effMap = new Map();
             for (let i = 0; i < entityItems.length; i++) {
@@ -975,7 +987,15 @@
                 if (info.state === 'DECLINED' && info.payload.payloadType !== 'DAMAGE_CANCELLATION') declined = true;
             });
             if (declined) return;
-            if (ecCommon.payload.sparePart.status === 'SPARE_PARTS_HANDED_OUT') return;
+            const curSpareStatus = ecCommon.payload.sparePart.status;
+            if (isHandedSpareStatus(curSpareStatus)) {
+                alreadyHandedOut++;
+                return;
+            }
+            if (isNotOrderedSpareStatus(curSpareStatus)) {
+                skippedNotOrdered++;
+                return;
+            }
 
             let hasPostAuth = false;
             for (let i = 0; i < entityItems.length; i++) {
@@ -1015,12 +1035,19 @@
             }
         });
 
+        const changedCount = updateBatches.length + createBatches.length;
         const forceSubmit = !!(opts && opts.forceSubmit);
-        if (!updateBatches.length && !createBatches.length && !forceSubmit) {
+        if (!changedCount && !forceSubmit) {
+            if (skippedNotOrdered > 0 && alreadyHandedOut === 0) {
+                return { status: 'keep', message: 'Alle Teile Not ordered (' + skippedNotOrdered + ') — nichts auf Handed out gestellt' };
+            }
+            if (skippedNotOrdered > 0) {
+                return { status: 'ok', message: 'Bereits Herausgegeben (' + skippedNotOrdered + ' Not ordered unverändert)' };
+            }
             return { status: 'ok', message: 'War bereits auf Herausgegeben, setze Spalte trotzdem auf grün' };
         }
         if (abortFlag) throw new Error('Abort');
-        if ((updateBatches.length || createBatches.length) && onStep) onStep('Setze Teile auf Handed out…');
+        if (changedCount && onStep) onStep('Setze Teile auf Handed out…');
 
         if (updateBatches.length) {
             await gqlBatch(updateBatches.map(inputs => ({
@@ -1044,6 +1071,9 @@
             'mutation postAuthorizeEntryCheck($id: UUID!) { postAuthorizeEntryCheck(id: $id) { id state refurbishment { id state } } }',
             { id: ec.id }
         );
+        if (skippedNotOrdered > 0) {
+            return { status: 'ok', message: 'Herausgegeben (' + changedCount + ' gestellt, ' + skippedNotOrdered + ' Not ordered unverändert)' };
+        }
         return { status: 'ok', message: 'Herausgegeben' };
     }
 
