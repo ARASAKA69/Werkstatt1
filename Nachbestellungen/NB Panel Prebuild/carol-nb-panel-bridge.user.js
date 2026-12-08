@@ -153,6 +153,9 @@
     B2A1: { label: 'B2A1', tone: 'red' },
     BACK_TO_AUTO1: { label: 'B2A1', tone: 'red' },
     RETURN_TO_AUTO1: { label: 'B2A1', tone: 'red' },
+    FLAG_FOR_RETURN_TO_AUTO1: { label: 'B2A1', tone: 'red' },
+    FLAGGED_FOR_RETURN_TO_AUTO1: { label: 'B2A1', tone: 'red' },
+    RETURNED_TO_AUTO1: { label: 'B2A1', tone: 'red' },
     FLAGGED_FOR_RETURN: { label: 'B2A1', tone: 'red' },
     FLAGGED_AS_B2A1: { label: 'B2A1', tone: 'red' },
     CANCELLED: { label: 'Abgebrochen', tone: 'red' },
@@ -475,7 +478,7 @@
   var pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   var OV_QUERY = 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { id state vehicle { stockNumber } } } }';
-  var DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn daysInCurrentState daysSincePreparationStarted completedReason cancelReason beautyShotsTakenOn refurbishmentType returnToAuto1 location { id name branchName title label city } vehicleLocation { id name branchName title label city } partner { id name branchName } currentPartnerWorkshopConnection { mainWorkshop { branchId name branchName title } } vehicle { stockNumber vin make model subModel } } }';
+  var DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn daysInCurrentState daysSincePreparationStarted completedReason cancelReason beautyShotsTakenOn refurbishmentType location { id name } vehicleLocation { id name } partner { id name } currentPartnerWorkshopConnection { mainWorkshop { branchId name } } vehicle { stockNumber vin make model subModel } } }';
   var MIN_DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn vehicle { stockNumber vin make model subModel } } }';
 
   function readAuthData() {

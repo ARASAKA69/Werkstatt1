@@ -872,7 +872,7 @@
   }
 
   var CAROL_CACHE_KEY = "nbp_carol_cache_v1";
-  var CAROL_TTL_MS = 15 * 60 * 1000;
+  var CAROL_TTL_MS = 5 * 60 * 1000;
   var CAROL = {
     installed: false,
     alive: false,
@@ -1164,8 +1164,13 @@
       if (info.carName) pairs.push(["Fahrzeug", "<span class=\"strong\">" + esc(info.carName) + "</span>", true]);
       if (info.vin) pairs.push(["VIN", vinBadge(info.vin), true, true]);
       if (info.refurbNumber) pairs.push(["Refurbishment n°", info.refurbNumber]);
-      if (info.mainWorkshop || info.currentLocation) {
-        pairs.push(["Standort", info.currentLocation || info.mainWorkshop]);
+      var ws = info.mainWorkshop || "";
+      var loc = info.currentLocation || "";
+      if (ws && loc && ws.toLowerCase() !== loc.toLowerCase()) {
+        pairs.push(["Hauptstandort", ws]);
+        pairs.push(["Akt. Standort", loc]);
+      } else {
+        pairs.push(["Standort", loc || ws || "–"]);
       }
       h += kv(pairs, true);
       if (loading) h += "<div class=\"muted small\" style=\"margin-top:6px\">Aktualisiere aus Carol…</div>";
