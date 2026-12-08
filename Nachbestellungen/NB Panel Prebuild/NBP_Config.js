@@ -24,7 +24,8 @@ var NBP_PROTECT_EDITORS = [
   "bastian.frankhauser@auto1.com",
   "joerg.eichenseher@auto1.com",
   "tobias.nehring@auto1.com",
-  "helmut.mirbeth@auto1.com"
+  "helmut.mirbeth@auto1.com",
+  "gabriel.demartino@auto1.com"
 ];
 
 var NBP_NB_FIELDS = [
