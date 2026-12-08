@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol <-> NB Panel API Bridge
 // @namespace    https://carol.autohero.com/
-// @version      1.0.1
+// @version      1.0.2
 // @description  Stellt Fahrzeugdaten (Fahrzeugname, VIN, Carol-Status, Position) aus Carol live im NB Panel bereit
 // @match        *://carol.autohero.com/*
 // @match        *://script.google.com/*
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var BRIDGE_VERSION = '1.0.1';
+  var BRIDGE_VERSION = '1.0.2';
   var KEY_HB = 'nbp_carol_hb_v1';
   var KEY_REQ = 'nbp_carol_req_v1';
   var KEY_RES = 'nbp_carol_res_v1';
@@ -24,8 +24,7 @@
   var KEY_LOGS = 'nbp_carol_logs_v1';
   var KEY_CMD = 'nbp_carol_cmd_v1';
   var KEY_CAPTURED_Q = 'nbp_carol_captured_q_v2';
-  var KEY_BUILT_Q = 'nbp_carol_built_q_v2';
-  var KEY_OV_Q = 'nbp_carol_ov_q_v2';
+  var KEY_BUILT_Q = 'nbp_carol_built_q_v3';
   var HB_ALIVE_MS = 16000;
   var CACHE_TTL_MS = 20 * 60 * 1000;
   var MAX_CACHE_ITEMS = 300;
@@ -287,8 +286,9 @@
     }
 
     function sendToPage(payload, targetWin) {
-      if (targetWin && targetWin !== window) {
+      if (targetWin) {
         try { targetWin.postMessage(payload, '*'); } catch (e0) {}
+        return;
       }
       postToFrameTree(window, payload, 0);
     }
@@ -351,12 +351,14 @@
         return;
       }
       if (msg.type === 'clear_cache') {
-        gmWrite(KEY_CACHE, {});
-        gmWrite(KEY_BUILT_Q, null);
-        gmWrite(KEY_OV_Q, null);
-        gmWrite(KEY_CAPTURED_Q, null);
-        gmWrite(KEY_CMD, { id: 'cmd_' + Date.now(), cmd: 'clear_cache', ts: Date.now() });
-        pushLog('info', 'BRIDGE', 'Bridge-Cache und gespeicherte Queries geleert');
+        var prevCmd = gmRead(KEY_CMD, null);
+        if (!prevCmd || (Date.now() - (prevCmd.ts || 0)) > 500) {
+          gmWrite(KEY_CACHE, {});
+          gmWrite(KEY_BUILT_Q, null);
+          gmWrite(KEY_CAPTURED_Q, null);
+          gmWrite(KEY_CMD, { id: 'cmd_' + Date.now(), cmd: 'clear_cache', ts: Date.now() });
+          pushLog('info', 'BRIDGE', 'Bridge-Cache und gespeicherte Queries geleert');
+        }
         pushStatus(true, e.source);
         pushLogsToPage(e.source);
         return;
@@ -365,6 +367,8 @@
         var sid = normStock(msg.stockId);
         var reqId = String(msg.reqId || ('r_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)));
         if (pendingReqs[reqId]) return;
+        var existingReq = gmRead(KEY_REQ, null);
+        if (existingReq && existingReq.id === reqId) return;
         if (!sid) {
           pushLog('warn', 'BRIDGE', 'Lookup abgelehnt: Ungültige Stock ID', String(msg.stockId || ''));
           sendToPage({ source: 'nbp-carol-bridge', type: 'response', reqId: reqId, stockId: '', ok: false, error: 'Ungültige Stock ID' }, e.source);
@@ -372,14 +376,16 @@
         }
         if (!msg.force) {
           var cached = readCachedCar(sid);
-          if (cached && cached.vin && cached.stateLabel) {
-            pushLog('ok', 'BRIDGE', 'Cache-Treffer für ' + sid, (cached.carName || '-') + ' · VIN ' + cached.vin + ' · ' + cached.stateLabel);
+          if (cached && cached.vin && cached.stateLabel && cached.position) {
+            gmWrite(KEY_REQ, { id: reqId, stockId: sid, cached: true, ts: Date.now() });
+            pushLog('ok', 'BRIDGE', 'Cache-Treffer für ' + sid, (cached.carName || '-') + ' · VIN ' + cached.vin + ' · ' + cached.stateLabel + ' · ' + cached.position);
             sendToPage({ source: 'nbp-carol-bridge', type: 'response', reqId: reqId, stockId: sid, ok: true, data: cached, fromBridgeCache: true }, e.source);
             return;
           }
         }
         if (!isCarolAlive()) {
           var stale = readCachedCar(sid);
+          gmWrite(KEY_REQ, { id: reqId, stockId: sid, offline: true, ts: Date.now() });
           if (stale) {
             pushLog('warn', 'BRIDGE', 'Kein Carol-Tab aktiv — liefere Cache für ' + sid);
             sendToPage({ source: 'nbp-carol-bridge', type: 'response', reqId: reqId, stockId: sid, ok: true, data: stale, fromBridgeCache: true }, e.source);
@@ -390,11 +396,8 @@
           return;
         }
         pendingReqs[reqId] = { stockId: sid, ts: Date.now(), sourceWin: e.source };
-        var existingReq = gmRead(KEY_REQ, null);
-        if (!existingReq || existingReq.id !== reqId) {
-          pushLog('info', 'BRIDGE', 'Sende Lookup an Carol-Tab: ' + sid + (msg.force ? ' (force)' : ''), 'reqId=' + reqId);
-          gmWrite(KEY_REQ, { id: reqId, stockId: sid, force: !!msg.force, ts: Date.now() });
-        }
+        gmWrite(KEY_REQ, { id: reqId, stockId: sid, force: !!msg.force, ts: Date.now() });
+        pushLog('info', 'BRIDGE', 'Sende Lookup an Carol-Tab: ' + sid + (msg.force ? ' (force)' : ''), 'reqId=' + reqId);
         setTimeout(function () {
           if (!pendingReqs[reqId]) return;
           var tw = pendingReqs[reqId].sourceWin;
@@ -440,11 +443,14 @@
   var TOKEN_SKEW_MS = 90000;
   var authRefreshPromise = null;
   var handledReqIds = {};
-  var introspectedDetailsQuery = null;
-  var introspectedOverviewQuery = null;
+  var cachedHealedDetailsQuery = null;
   var workshopIdsCache = null;
 
   var pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+
+  var OV_QUERY = 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { id state vehicle { stockNumber } } } }';
+  var DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn daysInCurrentState daysSincePreparationStarted completedReason cancelReason beautyShotsTakenOn refurbishmentType returnToAuto1 location vehicleLocation currentPartnerWorkshopConnection { mainWorkshop { name } } vehicle { stockNumber vin make model subModel } } }';
+  var MIN_DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn vehicle { stockNumber vin make model subModel } } }';
 
   function readAuthData() {
     try {
@@ -623,134 +629,6 @@
     return ids;
   }
 
-  function unwrapType(t) {
-    var cur = t;
-    while (cur && (cur.kind === 'NON_NULL' || cur.kind === 'LIST')) cur = cur.ofType;
-    return cur || null;
-  }
-
-  function isScalarKind(kind) {
-    return kind === 'SCALAR' || kind === 'ENUM';
-  }
-
-  async function introspectType(typeName) {
-    var r = await gqlRaw(
-      'IntrospectType',
-      'query IntrospectType($name: String!) { __type(name: $name) { name kind fields { name args { name } type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }',
-      { name: typeName }
-    );
-    return r && r.json && r.json.data && r.json.data.__type ? r.json.data.__type : null;
-  }
-
-  var INTERESTING_SUBOBJ_RE = /^(vehicle|car|location|position|vehiclePosition|parkingPosition|workshop|mainWorkshop|currentWorkshop|productionCenter|currentLocation|status|state|b2a1|backToAuto1|returnToAuto1|refurbishment|logistics|transport|meta|details|summary|header|info|flags|badges|timeline|timestamps|dates)$/i;
-  var SKIP_FIELD_RE = /^(damages|services|spareParts|photos|images|attachments|documents|comments|notes|logs|events|history|tasks|workOrders|entryCheck|exitCheck|invoices|quotes|offers|approvals|messages|notifications|paint|checklist|inspections|repairSteps|permissions|actions)$/i;
-
-  async function buildSelectionForType(typeName, depth, visited) {
-    if (!typeName || depth > 2 || visited[typeName]) return '';
-    visited[typeName] = true;
-    var t = await introspectType(typeName);
-    if (!t || !t.fields || !t.fields.length) return '';
-    var parts = [];
-    for (var i = 0; i < t.fields.length; i++) {
-      var f = t.fields[i];
-      if (!f || !f.name) continue;
-      if (f.args && f.args.length > 0) continue;
-      if (SKIP_FIELD_RE.test(f.name)) continue;
-      var base = unwrapType(f.type);
-      if (!base) continue;
-      if (isScalarKind(base.kind)) {
-        parts.push(f.name);
-      } else if (base.kind === 'OBJECT' && base.name && depth < 2) {
-        if (depth === 0 || INTERESTING_SUBOBJ_RE.test(f.name) || /position|location|workshop|vehicle|b2a1|return|status|state|brand|make|model/i.test(f.name)) {
-          var sub = await buildSelectionForType(base.name, depth + 1, Object.assign({}, visited));
-          if (sub) parts.push(f.name + ' { ' + sub + ' }');
-        }
-      }
-    }
-    return parts.join(' ');
-  }
-
-  async function getDetailsQuery() {
-    var captured = gmRead(KEY_CAPTURED_Q, null);
-    if (captured && captured.query && /refurbishmentDetails/.test(captured.query)) {
-      return { source: 'captured', operationName: captured.operationName || 'refurbishmentDetails', query: captured.query };
-    }
-    if (introspectedDetailsQuery) return introspectedDetailsQuery;
-    var cachedBuilt = gmRead(KEY_BUILT_Q, null);
-    if (cachedBuilt && cachedBuilt.query) {
-      introspectedDetailsQuery = cachedBuilt;
-      return cachedBuilt;
-    }
-    try {
-      var qType = await introspectType('Query');
-      if (qType && qType.fields) {
-        var df = null;
-        for (var i = 0; i < qType.fields.length; i++) {
-          if (qType.fields[i].name === 'refurbishmentDetails') { df = qType.fields[i]; break; }
-        }
-        if (df) {
-          var ret = unwrapType(df.type);
-          if (ret && ret.name) {
-            var sel = await buildSelectionForType(ret.name, 0, {});
-            if (sel) {
-              var built = {
-                source: 'introspected',
-                operationName: 'refurbishmentDetails',
-                query: 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { ' + sel + ' } }'
-              };
-              introspectedDetailsQuery = built;
-              gmWrite(KEY_BUILT_Q, built);
-              pushLog('ok', 'CAROL', 'Details-Query per Introspection erstellt (' + ret.name + ')');
-              return built;
-            }
-          }
-        }
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  async function getOverviewQuery() {
-    if (introspectedOverviewQuery) return introspectedOverviewQuery;
-    var cached = gmRead(KEY_OV_Q, null);
-    if (cached && cached.query) {
-      introspectedOverviewQuery = cached;
-      return cached;
-    }
-    try {
-      var qType = await introspectType('Query');
-      if (qType && qType.fields) {
-        var of = null;
-        for (var i = 0; i < qType.fields.length; i++) {
-          if (qType.fields[i].name === 'refurbishmentOverview') { of = qType.fields[i]; break; }
-        }
-        if (of) {
-          var ret = unwrapType(of.type);
-          if (ret && ret.name) {
-            var retType = await introspectType(ret.name);
-            var itemsField = retType && retType.fields ? retType.fields.filter(function (x) { return x.name === 'items'; })[0] : null;
-            var itemBase = itemsField ? unwrapType(itemsField.type) : null;
-            if (itemBase && itemBase.name) {
-              var sel = await buildSelectionForType(itemBase.name, 0, {});
-              if (sel) {
-                var built = {
-                  source: 'introspected',
-                  operationName: 'refurbishmentOverview',
-                  query: 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { ' + sel + ' } } }'
-                };
-                introspectedOverviewQuery = built;
-                gmWrite(KEY_OV_Q, built);
-                pushLog('ok', 'CAROL', 'Overview-Query per Introspection erstellt (' + itemBase.name + ')');
-                return built;
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {}
-    return null;
-  }
-
   function pruneQueryField(query, fieldName) {
     if (!fieldName) return query;
     var escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -796,19 +674,25 @@
       var changed = false;
       for (var i = 0; i < errs.length; i++) {
         var msg = errs[i];
-        var mUnknown = msg.match(/Cannot query field "([^"]+)"/i) || msg.match(/Field "([^"]+)" is not defined/i) || msg.match(/Field '([^']+)' doesn't exist/i) || msg.match(/FieldUndefined:.*Field '([^']+)'/i);
+        var mUnknown = msg.match(/Cannot query field "([^"]+)"/i)
+          || msg.match(/Field "([^"]+)" is not defined/i)
+          || msg.match(/Field '([^']+)' in type '[^']+' is undefined/i)
+          || msg.match(/Field '([^']+)' doesn't exist/i);
         if (mUnknown) {
           var next1 = pruneQueryField(cur, mUnknown[1]);
           if (next1 !== cur) { cur = next1; pruned.push(mUnknown[1]); changed = true; }
           continue;
         }
-        var mSub = msg.match(/Field "([^"]+)" of type "[^"]+" must have a selection of subfields/i) || msg.match(/SubselectionRequired:.*Field '([^']+)'/i);
+        var mSub = msg.match(/Field "([^"]+)" of type "[^"]+" must have a selection of subfields/i)
+          || msg.match(/SubselectionRequired@\[[^\]]*\/([^\/\]]+)\]/i)
+          || msg.match(/Field '([^']+)' .*must have a subselection/i);
         if (mSub) {
           var next2 = expandObjectField(cur, mSub[1]);
           if (next2 !== cur) { cur = next2; changed = true; }
           continue;
         }
-        var mNoSub = msg.match(/Field "([^"]+)" must not have a selection/i) || msg.match(/SubselectionNotAllowed:.*Field '([^']+)'/i);
+        var mNoSub = msg.match(/Field "([^"]+)" must not have a selection/i)
+          || msg.match(/SubselectionNotAllowed@\[[^\]]*\/([^\/\]]+)\]/i);
         if (mNoSub) {
           var next3 = pruneQueryField(cur, mNoSub[1]);
           if (next3 !== cur) { cur = next3; pruned.push(mNoSub[1]); changed = true; }
@@ -819,10 +703,19 @@
     return { data: null, query: cur, status: lastStatus, errors: lastErrors, rawText: lastRaw, pruned: pruned };
   }
 
-  var MIN_OV_QUERY = 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { id state vehicle { stockNumber } } } }';
-  var FALLBACK_OV_QUERY = 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { id state refurbishmentNumber startedAt createdAt updatedAt completedAt b2a1MarkedAt flaggedAsB2a1At vehiclePosition position vehicle { stockNumber vin make brand model subModel variant title fullName position vehiclePosition location currentLocation } } } }';
-  var FALLBACK_DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id state status refurbishmentNumber startedAt refurbishmentStartedAt startedOn createdAt completedAt finishedAt updatedAt b2a1 isB2a1 b2a1MarkedAt flaggedAsB2a1At markedAsB2a1At markedAsB2a1On returnToAuto1At backToAuto1At flaggedForReturnAt vehiclePosition position parkingPosition locationPosition retailStatus mainWorkshop workshop currentLocation vehicle { stockNumber vin make brand manufacturer model modelName subModel variant trim title fullName position vehiclePosition location currentLocation } } }';
-  var MIN_DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id state vehicle { stockNumber vin make model } } }';
+  function getDetailsQuery() {
+    var captured = gmRead(KEY_CAPTURED_Q, null);
+    if (captured && captured.query && /refurbishmentDetails/.test(captured.query)) {
+      return { source: 'captured', operationName: captured.operationName || 'refurbishmentDetails', query: captured.query };
+    }
+    if (cachedHealedDetailsQuery && cachedHealedDetailsQuery.query) return cachedHealedDetailsQuery;
+    var cachedBuilt = gmRead(KEY_BUILT_Q, null);
+    if (cachedBuilt && cachedBuilt.query) {
+      cachedHealedDetailsQuery = cachedBuilt;
+      return cachedBuilt;
+    }
+    return { source: 'builtin', operationName: 'refurbishmentDetails', query: DET_QUERY };
+  }
 
   function collectKeyValues(node, out, path, depth) {
     if (!node || typeof node !== 'object' || depth > 5) return;
@@ -906,7 +799,7 @@
       fallbackStockId
     );
     var refurbId = String(merged.id || (ovItem && ovItem.id) || '').trim();
-    var refurbNumber = strVal(merged.refurbishmentNumber) || String(findFirstValue(kvs, [/^refurbishmentNumber$/i, /^refurbNumber$/i]) || '');
+    var refurbNumber = strVal(merged.refId) || strVal(merged.refurbishmentNumber) || String(findFirstValue(kvs, [/^refId$/i, /^refurbishmentNumber$/i, /^refurbNumber$/i]) || '');
     var vin = String(
       (merged.vehicle && merged.vehicle.vin) ||
       merged.vin ||
@@ -921,21 +814,37 @@
       String(findFirstValue(kvs, [/^state$/i, /^refurbishmentState$/i, /^status$/i]) || '');
     var mappedState = mapState(rawState);
 
-    var b2a1DateRaw = findFirstValue(kvs, [
+    var rta = merged.returnToAuto1;
+    var rtaTruthy = false;
+    var rtaDate = '';
+    if (rta === true) {
+      rtaTruthy = true;
+    } else if (typeof rta === 'string' && rta.trim() && !/^(false|none|no|null)$/i.test(rta.trim())) {
+      rtaTruthy = true;
+      rtaDate = formatDeDate(rta) ? rta : '';
+    } else if (rta && typeof rta === 'object') {
+      var rtaKeys = Object.keys(rta).filter(function (k) { return k !== '__typename' && rta[k] != null && rta[k] !== '' && rta[k] !== false; });
+      if (rtaKeys.length) {
+        rtaTruthy = true;
+        rtaDate = rta.markedOn || rta.createdOn || rta.updatedOn || rta.date || rta.timestamp || '';
+      }
+    }
+
+    var b2a1DateRaw = rtaDate || findFirstValue(kvs, [
       /b2a1.*(at|on|date|time)/i,
       /(marked|flagged).*b2a1/i,
-      /(return|back).*auto1.*(at|on|date|time)/i,
-      /(marked|flagged).*return.*(at|on|date|time)/i
+      /returnToAuto1\.(markedOn|createdOn|updatedOn|date)/i,
+      /(return|back).*auto1.*(at|on|date|time)/i
     ]);
-    var b2a1Bool = findFirstBool(kvs, [/b2a1/i, /backToAuto1/i, /returnToAuto1/i, /flaggedForReturn/i]);
+    var b2a1Bool = rtaTruthy || findFirstBool(kvs, [/b2a1/i, /backToAuto1/i, /returnToAuto1/i, /flaggedForReturn/i]);
     var isB2a1 = !!(b2a1DateRaw || b2a1Bool || /B2A1|RETURN_TO_AUTO1|BACK_TO_AUTO1|FLAGGED_FOR_RETURN/i.test(rawState));
 
+    var lastStateDateRaw = merged.lastStateUpdatedOn || findFirstValue(kvs, [/^lastStateUpdatedOn$/i]);
     var startDateRaw = findFirstValue(kvs, [
       /^refurbishmentStarted(At|On|Date)?$/i,
       /^started(At|On|Date)?$/i,
       /^startDate$/i,
-      /^inRefurbishmentSince$/i,
-      /^begun(At|On)?$/i,
+      /^createdOn$/i,
       /^createdAt$/i
     ]);
     var completedDateRaw = findFirstValue(kvs, [
@@ -946,24 +855,23 @@
 
     var subBadges = [];
     if (isB2a1) {
-      var b2d = formatDeDate(b2a1DateRaw);
-      subBadges.push({ text: b2d ? ('Als B2A1 markiert on ' + b2d) : 'Als B2A1 markiert', tone: 'b2a1' });
+      var b2d = formatDeDate(b2a1DateRaw || lastStateDateRaw);
+      subBadges.push({ text: b2d ? ('Als B2A1 markiert am ' + b2d) : 'Als B2A1 markiert', tone: 'b2a1' });
     }
-    if (mappedState.tone === 'green' && completedDateRaw) {
-      var cd = formatDeDate(completedDateRaw);
+    if (mappedState.tone === 'green') {
+      var cd = formatDeDate(completedDateRaw || lastStateDateRaw);
       if (cd) subBadges.push({ text: 'Fertiggestellt am ' + cd, tone: 'green' });
-    }
-    if (startDateRaw && (!isB2a1 || subBadges.length === 0)) {
-      var sd = formatDeDate(startDateRaw);
-      if (sd) subBadges.push({ text: 'Refurbishment begonnen on ' + sd, tone: 'blue' });
-    } else if (startDateRaw && isB2a1) {
-      var sd2 = formatDeDate(startDateRaw);
-      if (sd2) subBadges.push({ text: 'Refurbishment begonnen on ' + sd2, tone: 'blue' });
+    } else if (mappedState.tone === 'orange') {
+      var sd = formatDeDate(lastStateDateRaw || startDateRaw);
+      if (sd) subBadges.push({ text: 'Refurbishment begonnen am ' + sd, tone: 'blue' });
+    } else if (lastStateDateRaw && !isB2a1) {
+      var ld = formatDeDate(lastStateDateRaw);
+      if (ld) subBadges.push({ text: (mappedState.label || 'Status') + ' am ' + ld, tone: 'blue' });
     }
 
-    var rawPos = findFirstValue(kvs, [
-      /^vehiclePosition$/i,
+    var rawPos = strVal(merged.carPosition) || findFirstValue(kvs, [
       /^carPosition$/i,
+      /^vehiclePosition$/i,
       /^parkingPosition$/i,
       /^compoundPosition$/i,
       /^yardPosition$/i,
@@ -974,12 +882,17 @@
       /^retailStatus$/i,
       /^vehicleLocationStatus$/i
     ]);
-    var position = mapPosition(rawPos);
+    var position = mapPosition(rawPos) || (merged.retailReady === true ? 'Retail Ready' : '');
 
-    var mainWorkshop = strVal(merged.mainWorkshop) || strVal(merged.workshop) ||
-      String(findFirstValue(kvs, [/^mainWorkshop$/i, /^productionCenter$/i, /^primaryLocation$/i, /^workshop$/i]) || '');
-    var currentLocation = strVal(merged.currentLocation) ||
-      String(findFirstValue(kvs, [/^currentLocation$/i, /^currentVehicleLocation$/i, /vehicle\.currentLocation$/i, /^location$/i]) || '');
+    var mainWorkshop = strVal(merged.currentPartnerWorkshopConnection && merged.currentPartnerWorkshopConnection.mainWorkshop)
+      || strVal(merged.mainWorkshop)
+      || strVal(merged.partner)
+      || strVal(merged.workshop)
+      || String(findFirstValue(kvs, [/currentPartnerWorkshopConnection\.mainWorkshop\.name$/i, /mainWorkshop\.name$/i, /^mainWorkshop$/i, /^productionCenter$/i, /^primaryLocation$/i, /^workshop$/i]) || '');
+    var currentLocation = strVal(merged.vehicleLocation)
+      || strVal(merged.location)
+      || strVal(merged.currentLocation)
+      || String(findFirstValue(kvs, [/^vehicleLocation$/i, /^currentLocation$/i, /^location$/i]) || '');
 
     var carolUrl = refurbId
       ? ('https://carol.autohero.com/de-DE/refurbishment/' + refurbId)
@@ -1005,10 +918,10 @@
     };
   }
 
-  async function queryOverviewForStock(sid, ovQuery, workshops) {
+  async function queryOverviewForStock(sid, workshops) {
     var filter = { stockNumbers: [sid] };
     if (workshops && workshops.length) filter.mainWorkshopIds = workshops;
-    var res = await gqlSelfHealing('refurbishmentOverview', ovQuery, {
+    var res = await gqlSelfHealing('refurbishmentOverview', OV_QUERY, {
       page: 0,
       pageSize: 20,
       filter: filter
@@ -1017,9 +930,8 @@
     pushLog(
       (items && items.length) ? 'ok' : (res.errors && res.errors.length ? 'warn' : 'info'),
       'CAROL',
-      'refurbishmentOverview (' + sid + '): ' + (items ? items.length + ' Treffer' : 'keine Daten') + ' · HTTP ' + res.status,
+      'refurbishmentOverview (' + sid + '): ' + (items ? items.length + ' Treffer' : 'keine Daten') + ' · HTTP ' + res.status + (res.ms ? ' · ' + res.ms + 'ms' : ''),
       'filter=' + JSON.stringify(filter) +
-      (res.pruned && res.pruned.length ? ' · pruned=' + res.pruned.join(',') : '') +
       (res.errors && res.errors.length ? ' · errors=' + res.errors.join(' | ') : '')
     );
     return { items: items || [], res: res };
@@ -1032,30 +944,15 @@
     pushLog('info', 'CAROL', 'Lookup gestartet: ' + sid);
 
     var workshops = await loadWorkshopIds();
-    var ovBuilt = await getOverviewQuery();
-    var ovQuery = ovBuilt ? ovBuilt.query : FALLBACK_OV_QUERY;
-
-    var q1 = await queryOverviewForStock(sid, ovQuery, workshops);
+    var q1 = await queryOverviewForStock(sid, workshops);
     var items = q1.items;
     var lastRes = q1.res;
 
     if (!items.length && workshops.length) {
       pushLog('info', 'CAROL', 'Kein Treffer mit mainWorkshopIds — wiederhole Suche global für ' + sid);
-      var q2 = await queryOverviewForStock(sid, ovQuery, []);
+      var q2 = await queryOverviewForStock(sid, []);
       items = q2.items;
       lastRes = q2.res;
-    }
-
-    if (!items.length && (ovQuery !== MIN_OV_QUERY)) {
-      pushLog('warn', 'CAROL', 'Fallback auf Minimal-Overview-Query für ' + sid);
-      var q3 = await queryOverviewForStock(sid, MIN_OV_QUERY, workshops);
-      items = q3.items;
-      lastRes = q3.res;
-      if (!items.length && workshops.length) {
-        var q4 = await queryOverviewForStock(sid, MIN_OV_QUERY, []);
-        items = q4.items;
-        lastRes = q4.res;
-      }
     }
 
     if (!items.length) {
@@ -1079,22 +976,24 @@
 
     var detData = null;
     if (item && item.id) {
-      var detBuilt = await getDetailsQuery();
-      var detQuery = detBuilt ? detBuilt.query : FALLBACK_DET_QUERY;
-      var detRes = await gqlSelfHealing('refurbishmentDetails', detQuery, { id: item.id });
+      var detSpec = getDetailsQuery();
+      var detRes = await gqlSelfHealing('refurbishmentDetails', detSpec.query, { id: item.id });
       if (detRes && detRes.data && detRes.data.refurbishmentDetails) {
         detData = detRes.data.refurbishmentDetails;
-        if (!detBuilt && detRes.query) {
-          introspectedDetailsQuery = { source: 'healed', operationName: 'refurbishmentDetails', query: detRes.query };
-          gmWrite(KEY_BUILT_Q, introspectedDetailsQuery);
+        if (detSpec.source === 'builtin' && detRes.query) {
+          cachedHealedDetailsQuery = { source: 'healed', operationName: 'refurbishmentDetails', query: detRes.query };
+          gmWrite(KEY_BUILT_Q, cachedHealedDetailsQuery);
         }
         pushLog(
           'ok',
           'CAROL',
-          'refurbishmentDetails (' + sid + ') geladen · HTTP ' + detRes.status,
-          'src=' + (detBuilt ? detBuilt.source : 'fallback') +
-          ' · keys=' + Object.keys(detData).join(',') +
-          (detData.vehicle ? ' · vehicle=' + Object.keys(detData.vehicle).join(',') : '') +
+          'refurbishmentDetails (' + sid + ') geladen · HTTP ' + detRes.status + (detRes.ms ? ' · ' + detRes.ms + 'ms' : ''),
+          'src=' + detSpec.source +
+          ' · refId=' + (detData.refId || '-') +
+          ' · state=' + (detData.state || '-') +
+          ' · carPosition=' + (detData.carPosition || '-') +
+          ' · retailReady=' + String(detData.retailReady) +
+          ' · lastStateUpdatedOn=' + (detData.lastStateUpdatedOn || '-') +
           (detRes.pruned && detRes.pruned.length ? ' · pruned=' + detRes.pruned.join(',') : '')
         );
       } else {
@@ -1118,7 +1017,7 @@
       'ok',
       'CAROL',
       'Lookup erfolgreich: ' + sid + (info.carName ? ' · ' + info.carName : ''),
-      'VIN=' + (info.vin || '-') + ' · Status=' + (info.stateLabel || info.state || '-') + ' · Pos=' + (info.position || '-') + ' · refurbId=' + (info.refurbId || '-')
+      'VIN=' + (info.vin || '-') + ' · Ref=' + (info.refurbNumber || '-') + ' · Status=' + (info.stateLabel || info.state || '-') + ' · Pos=' + (info.position || '-') + ' · Standort=' + (info.mainWorkshop || info.currentLocation || '-')
     );
     return saved || info;
   }
@@ -1137,6 +1036,7 @@
 
   async function processRequest(req) {
     if (!req || !req.id || !req.stockId) return;
+    if (req.cached || req.offline) return;
     if (handledReqIds[req.id]) return;
     if ((Date.now() - (req.ts || 0)) > 20000) return;
     var hb = getHb();
@@ -1208,7 +1108,7 @@
       if (mB2) { isB2a1 = true; subBadges.push({ text: mB2[0].trim(), tone: 'b2a1' }); }
       var mBeg = text.match(/Refurbishment begonnen[^\n]*/i);
       if (mBeg) subBadges.push({ text: mBeg[0].trim(), tone: 'blue' });
-      var mFin = text.match(/Refurbishment abgeschlossen[^\n]*/i);
+      var mFin = text.match(/Fertiggestellt\s+(?:on|am)\s+[^\n]*/i) || text.match(/Refurbishment abgeschlossen[^\n]*/i);
       if (mFin) subBadges.push({ text: mFin[0].trim(), tone: 'green' });
 
       var stateLabel = '';
@@ -1255,7 +1155,7 @@
               var reqArr = Array.isArray(parsedReq) ? parsedReq : [parsedReq];
               for (var q = 0; q < reqArr.length; q++) {
                 var op = reqArr[q];
-                if (op && op.query && /refurbishmentDetails/.test(op.query) && op.query.indexOf('mutation') < 0 && /vehicle|state|refurbishmentNumber/i.test(op.query)) {
+                if (op && op.query && /refurbishmentDetails/.test(op.query) && op.query.indexOf('mutation') < 0 && /vehicle|state|refId/i.test(op.query)) {
                   gmWrite(KEY_CAPTURED_Q, {
                     operationName: op.operationName || 'refurbishmentDetails',
                     query: op.query
@@ -1320,8 +1220,7 @@
       try {
         var cmd = typeof newVal === 'string' ? JSON.parse(newVal) : newVal;
         if (cmd && cmd.cmd === 'clear_cache') {
-          introspectedDetailsQuery = null;
-          introspectedOverviewQuery = null;
+          cachedHealedDetailsQuery = null;
           workshopIdsCache = null;
           handledReqIds = {};
           pushLog('info', 'CAROL', 'In-Memory-Cache im Carol-Tab zurückgesetzt');
