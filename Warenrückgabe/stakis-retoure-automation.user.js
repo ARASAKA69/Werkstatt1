@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         STAKIS Warenrückgabe Retoure Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @description  Sucht STAKIS Lieferungen per EAN, nimmt den ältesten Beleg und schreibt ihn ins Blatt STA
 // @author       ARASAKA
 // @match        *://*.stakis.de/*
@@ -19,7 +19,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.1';
+    var BOT_VERSION = '1.2';
     var WORKER_KEY = 'sta_retoure_worker';
     var SHEET_URL_KEY = 'sta_retoure_sheet_url';
     var SHEET_OUTBOX_KEY = 'sta_retoure_sheet_outbox';
@@ -138,6 +138,10 @@
         return /\/cis\/vouchers(\/|$)/i.test(location.pathname);
     }
 
+    function isDeliveryDetail() {
+        return /\/cis\/vouchers\/\d+\/\d+/i.test(location.pathname);
+    }
+
     function isReturns() {
         return /\/cis\/returns(\/|$)/i.test(location.pathname);
     }
@@ -187,6 +191,42 @@
             return;
         }
         if (root) location.assign(targetUrl);
+    }
+
+    function resetToSearch() {
+        abortMission = true;
+        busy = false;
+        if (scanTimer) clearTimeout(scanTimer);
+        if (waitPick) waitPick(null);
+        setSlot('');
+        var root = workRoot();
+        var targetUrl = (root || '') + '/vouchers/3';
+        if (isDeliveryDetail()) {
+            clickTab('LIEFERUNGEN');
+            setTimeout(function () {
+                if (isDeliveryDetail() && root) {
+                    location.assign(targetUrl);
+                    return;
+                }
+                clearSearch();
+                if (artIsEan()) {
+                    showEanState(true, true);
+                    scheduleSearchFocus();
+                } else {
+                    paintHud('Stelle Art auf EAN …', '');
+                    runEanGuard(true);
+                }
+            }, 350);
+            return;
+        }
+        clearSearch();
+        if (artIsEan()) {
+            showEanState(true, true);
+            scheduleSearchFocus();
+        } else {
+            paintHud('Stelle Art auf EAN …', '');
+            runEanGuard(true);
+        }
     }
 
     function goReturns() {
@@ -274,6 +314,14 @@
             + '#sta-retoure-bot input:focus{outline:none;border-color:#3b82f6;box-shadow:0 0 0 3px rgba(59,130,246,.18)}'
             + '#sta-retoure-bot label{display:block;margin:8px 0 4px;color:#8b949e;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase}'
             + '#sta-retoure-bot .picks{display:flex;flex-direction:column;gap:6px;margin-top:8px}'
+            + '#sta-retoure-bot .pick-search{position:relative;margin-top:8px}'
+            + '#sta-retoure-bot .pick-search input{padding-right:34px}'
+            + '#sta-retoure-bot .pick-clear{position:absolute;top:50%;right:6px;transform:translateY(-50%);width:24px;height:24px;border:none;border-radius:8px;background:rgba(255,255,255,.08);color:#c9d1d9;font-size:14px;font-weight:900;line-height:1;display:none;align-items:center;justify-content:center;padding:0}'
+            + '#sta-retoure-bot .pick-clear.show{display:inline-flex}'
+            + '#sta-retoure-bot .pick-clear:hover{background:rgba(255,255,255,.16)}'
+            + '#sta-retoure-bot .pick-meta{margin:6px 0 4px;color:#8b949e;font-size:11px;font-weight:800}'
+            + '#sta-retoure-bot .picks-list{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto;overflow-x:hidden;padding-right:2px}'
+            + '#sta-retoure-bot .pick-empty{padding:12px 10px;border:1px dashed rgba(255,255,255,.14);border-radius:10px;color:#8b949e;font-size:12px;font-weight:700;text-align:center}'
             + '#sta-retoure-bot .picks button{text-align:left;min-height:36px;border:1px solid rgba(59,130,246,.45);border-radius:10px;background:rgba(59,130,246,.12);color:#93c5fd;padding:8px 10px;font-size:13px;font-weight:800}'
             + '#sta-retoure-bot .picks button.pick{display:flex;flex-direction:column;gap:3px}'
             + '#sta-retoure-bot .picks button.pick b{color:#f0f6fc;font-size:13px}'
@@ -340,6 +388,9 @@
         var actions = '';
         if (isLieferungen()) {
             actions += '<button type="button" class="act" data-act="returns">Zur Warenrückgabe</button>';
+            if (isDeliveryDetail() || tone === 'bad') {
+                actions += '<button type="button" class="ghost" data-act="reset">Zurück zur Suche</button>';
+            }
         }
         if (isReturns()) {
             actions += '<button type="button" class="act" data-act="reasons">Falscher Artikel setzen</button>';
@@ -383,6 +434,8 @@
         });
         var returns = panel.querySelector('[data-act="returns"]');
         if (returns) returns.addEventListener('click', function () { goReturns(); });
+        var reset = panel.querySelector('[data-act="reset"]');
+        if (reset) reset.addEventListener('click', function () { resetToSearch(); });
         var reasons = panel.querySelector('[data-act="reasons"]');
         if (reasons) reasons.addEventListener('click', function () { runReasons(); });
         var print = panel.querySelector('[data-act="print"]');
@@ -404,7 +457,29 @@
         return slot;
     }
 
-    var ART_WORDS = { katalognummer: 1, artikelnummer: 1, belegnummer: 1, ean: 1, hersteller: 1 };
+    function normArtWord(text) {
+        return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/\.+$/, '');
+    }
+
+    var ART_WORDS = {
+        katalognummer: 1,
+        artikelnummer: 1,
+        belegnummer: 1,
+        ean: 1,
+        hersteller: 1,
+        herstellerartikelnr: 1,
+        herstellerartikelnummer: 1,
+        'lkq artikelnr': 1,
+        'lkq artikelnummer': 1,
+        'stakis artikelnr': 1
+    };
+
+    function isArtWord(text) {
+        var word = normArtWord(text);
+        if (!word || word.length > 40) return false;
+        if (ART_WORDS[word]) return true;
+        return /^(hersteller|lkq|katalog|artikel|beleg|stakis)[\s-]*(artikel)?(nr|nummer)$/.test(word);
+    }
 
     function optionWord(opt) {
         return String((opt && (opt.textContent || opt.label || opt.text)) || '').replace(/\s+/g, ' ').trim();
@@ -427,7 +502,9 @@
     }
 
     function findArtCombo() {
-        var nodes = document.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], .MuiSelect-select');
+        var nodes = document.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="menu"], .MuiSelect-select');
+        var search = findSearchInput();
+        var searchRect = search ? search.getBoundingClientRect() : null;
         var label = findArtLabel();
         var labelRect = label ? label.getBoundingClientRect() : null;
         var best = null;
@@ -438,10 +515,18 @@
             if (el.tagName === 'INPUT' || el.tagName === 'SELECT') continue;
             if (!visible(el)) continue;
             if (el.closest && el.closest('#sta-retoure-bot')) continue;
-            if (!ART_WORDS[fieldValue(el).toLowerCase()]) continue;
-            if (!labelRect) return el;
+            if (!isArtWord(fieldValue(el))) continue;
             var rect = el.getBoundingClientRect();
-            var dist = Math.abs(rect.left - labelRect.left) + Math.abs(rect.top - labelRect.bottom);
+            var dist = 0;
+            if (searchRect) {
+                var dy = Math.abs((rect.top + rect.height / 2) - (searchRect.top + searchRect.height / 2));
+                var dx = Math.abs(searchRect.left - rect.right);
+                dist = dy * 4 + dx;
+            } else if (labelRect) {
+                dist = Math.abs(rect.left - labelRect.left) + Math.abs(rect.top - labelRect.bottom);
+            } else {
+                return el;
+            }
             if (dist < bestDist) {
                 best = el;
                 bestDist = dist;
@@ -492,29 +577,32 @@
         return best;
     }
 
-    function findArtControl() {
-        var combo = findArtCombo();
-        if (combo) return combo;
-        var label = findArtLabel();
-        if (!label) return null;
-        var labelRect = label.getBoundingClientRect();
-        var root = label.parentElement;
+    function findArtNear(anchor, maxTopDiff, leftOnly) {
+        if (!anchor) return null;
+        var anchorRect = anchor.getBoundingClientRect();
+        var anchorMidY = anchorRect.top + anchorRect.height / 2;
+        var root = anchor.parentElement;
         var guard = 0;
         var best = null;
         var bestArea = Infinity;
         while (root && guard < 6) {
-            var nodes = root.querySelectorAll('button, [role="button"], [role="combobox"], div, span');
+            var nodes = root.querySelectorAll('button, [role="button"], [role="combobox"], [aria-haspopup], .MuiSelect-select, div, span');
             var i;
             for (i = 0; i < nodes.length; i++) {
                 var el = nodes[i];
-                if (el === label || (label.contains && label.contains(el))) continue;
+                if (el === anchor || (anchor.contains && anchor.contains(el))) continue;
                 if (!visible(el)) continue;
                 if (el.closest && (el.closest('#sta-retoure-bot') || el.closest('[role="listbox"], [role="menu"], [role="option"]'))) continue;
-                if (!ART_WORDS[fieldValue(el).toLowerCase()]) continue;
+                if (!isArtWord(fieldValue(el))) continue;
                 var rect = el.getBoundingClientRect();
-                if (rect.width < 70 || rect.height < 16) continue;
-                if (rect.top > labelRect.bottom + 90) continue;
-                if (rect.bottom < labelRect.top - 30) continue;
+                if (rect.width < 20 || rect.height < 14) continue;
+                if (leftOnly) {
+                    if (rect.left > anchorRect.left + 20) continue;
+                    if (Math.abs((rect.top + rect.height / 2) - anchorMidY) > maxTopDiff) continue;
+                } else {
+                    if (rect.top > anchorRect.bottom + maxTopDiff) continue;
+                    if (rect.bottom < anchorRect.top - 30) continue;
+                }
                 var area = rect.width * rect.height;
                 if (area < bestArea) {
                     best = el;
@@ -526,6 +614,14 @@
             guard++;
         }
         return null;
+    }
+
+    function findArtControl() {
+        var combo = findArtCombo();
+        if (combo) return combo;
+        var nearSearch = findArtNear(findSearchInput(), 45, true);
+        if (nearSearch) return nearSearch;
+        return findArtNear(findArtLabel(), 90, false);
     }
 
     function artOpener(el) {
@@ -548,24 +644,24 @@
         for (i = 0; i < nodes.length; i++) {
             var el = nodes[i];
             if (!visible(el)) continue;
-            if (el.closest && el.closest('#sta-retoure-bot')) continue;
-            if (textOf(el).toLowerCase() !== 'ean') continue;
+            if (el.closest && (el.closest('#sta-retoure-bot') || el.closest('[role="combobox"]'))) continue;
+            if (normArtWord(textOf(el)) !== 'ean') continue;
             var role = el.getAttribute ? (el.getAttribute('role') || '') : '';
             var parent = el.parentElement;
             var menuHits = 0;
             var guard = 0;
-            while (parent && guard < 3 && menuHits < 3) {
+            while (parent && guard < 3 && menuHits < 2) {
                 var kids = parent.children;
                 var k;
                 menuHits = 0;
                 for (k = 0; k < kids.length; k++) {
-                    if (ART_WORDS[textOf(kids[k]).toLowerCase()]) menuHits++;
+                    if (isArtWord(textOf(kids[k]))) menuHits++;
                 }
-                if (menuHits >= 3) break;
+                if (menuHits >= 2) break;
                 parent = parent.parentElement;
                 guard++;
             }
-            var inMenu = role === 'option' || role === 'menuitem' || el.tagName === 'LI' || menuHits >= 3 || (el.closest && el.closest('[role="listbox"], [role="menu"], ul'));
+            var inMenu = role === 'option' || role === 'menuitem' || el.tagName === 'LI' || menuHits >= 2 || (el.closest && el.closest('[role="listbox"], [role="menu"], ul'));
             if (!inMenu) continue;
             var rect = el.getBoundingClientRect();
             var area = rect.width * rect.height;
@@ -596,8 +692,8 @@
         }
         var control = findArtControl();
         if (!control) return false;
-        if (fieldValue(control).toLowerCase() === 'ean') return true;
-        return /^(2|ean|europeanarticlenumber)$/i.test(hiddenArtValue(control));
+        if (normArtWord(fieldValue(control)) === 'ean') return true;
+        return /^(ean|europeanarticlenumber)$/i.test(hiddenArtValue(control));
     }
 
     function findMenu(pattern) {
@@ -675,8 +771,11 @@
         for (attempt = 0; attempt < 4; attempt++) {
             var option = findEanOption();
             if (!option) {
-                if (attempt % 2 === 0) openArt(artOpener(control));
-                else openArtByKey(artOpener(control));
+                var opener = artOpener(control);
+                if (attempt === 0) openArt(opener);
+                else if (attempt === 1) pressControl(opener);
+                else if (attempt === 2) openArtByKey(opener);
+                else fireClick(opener);
                 var tries = 0;
                 while (tries < 12 && !option) {
                     await sleep(120);
@@ -686,8 +785,13 @@
             }
             if (option) {
                 pickOption(option);
-                await sleep(250);
+                await sleep(200);
                 if (artIsEan()) return true;
+                if (visible(option)) {
+                    fireClick(option);
+                    await sleep(200);
+                    if (artIsEan()) return true;
+                }
             }
             control = findArtControl() || control;
         }
@@ -700,8 +804,8 @@
         for (i = 0; i < options.length; i++) {
             if (!visible(options[i])) continue;
             if (options[i].closest && options[i].closest('#sta-retoure-bot')) continue;
-            var word = textOf(options[i]).toLowerCase();
-            if (!ART_WORDS[word]) continue;
+            var word = normArtWord(textOf(options[i]));
+            if (!isArtWord(word)) continue;
             if (options[i].querySelector && options[i].querySelector('[role="option"], [role="menuitem"], li')) continue;
             if (word === 'ean') index = list.length;
             if (options[i].getAttribute('aria-selected') === 'true') current = list.length;
@@ -731,21 +835,34 @@
         for (i = 0; i < inputs.length; i++) {
             var input = inputs[i];
             if (!visible(input)) continue;
-            if (input.closest && input.closest('#sta-retoure-bot')) continue;
+            if (input.disabled || input.readOnly) continue;
+            if (input.getAttribute('aria-hidden') === 'true' || input.getAttribute('tabindex') === '-1') continue;
+            if (input.classList && input.classList.contains('MuiSelect-nativeInput')) continue;
+            if (input.closest && input.closest('#sta-retoure-bot, [role="combobox"], .MuiSelect-root')) continue;
+            var style = window.getComputedStyle(input);
+            if (Number(style.opacity || '1') < 0.1 || style.pointerEvents === 'none') continue;
             var type = (input.getAttribute('type') || 'text').toLowerCase();
-            if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'date') continue;
-            var blob = ((input.getAttribute('placeholder') || '') + ' ' + (input.getAttribute('aria-label') || '') + ' ' + (input.name || '') + ' ' + (input.id || '')).toLowerCase();
+            if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'date' || type === 'button' || type === 'submit' || type === 'file') continue;
+            if (/\d{2}\.\d{2}\.\d{4}/.test(String(input.value || ''))) continue;
+            var own = ((input.getAttribute('placeholder') || '') + ' ' + (input.getAttribute('aria-label') || '') + ' ' + (input.name || '') + ' ' + (input.id || '')).toLowerCase();
+            var near = '';
+            var wide = '';
             var parent = input.parentElement;
             var guard = 0;
             while (parent && guard < 3) {
-                blob += ' ' + textOf(parent).toLowerCase().slice(0, 40);
+                var chunk = textOf(parent).toLowerCase().slice(0, 60);
+                if (guard < 2) near += ' ' + chunk;
+                else wide += ' ' + chunk;
                 parent = parent.parentElement;
                 guard++;
             }
             var score = 0;
-            if (/suche/.test(blob)) score += 6;
-            if (/ean|search|artikel/.test(blob)) score += 2;
-            if (/datum|date|von|bis/.test(blob)) score -= 5;
+            if (/suche/.test(own)) score += 10;
+            else if (/suche/.test(near)) score += 8;
+            else if (/suche/.test(wide)) score += 3;
+            if (/ean|search|artikel/.test(own)) score += 3;
+            else if (/ean|search|artikel/.test(near)) score += 2;
+            if (/datum|date|von|bis/.test(own + ' ' + near)) score -= 10;
             if (score > scoreBest) {
                 scoreBest = score;
                 best = input;
@@ -1260,27 +1377,131 @@
         }
     }
 
+    function foldSearch(text) {
+        return String(text || '')
+            .toLowerCase()
+            .replace(/ä/g, 'ae')
+            .replace(/ö/g, 'oe')
+            .replace(/ü/g, 'ue')
+            .replace(/ß/g, 'ss');
+    }
+
+    function plainSearch(text) {
+        return String(text || '')
+            .toLowerCase()
+            .replace(/ä/g, 'a')
+            .replace(/ö/g, 'o')
+            .replace(/ü/g, 'u')
+            .replace(/ß/g, 'ss');
+    }
+
+    function compactSearch(text) {
+        return String(text || '').toLowerCase().replace(/[\s\-/.|_]+/g, '');
+    }
+
+    function matchesPickQuery(item, query) {
+        var q = String(query || '').trim().toLowerCase();
+        if (!q) return true;
+        var qCompact = compactSearch(q);
+        if (qCompact && (item.compact.indexOf(qCompact) !== -1 || item.compactFold.indexOf(compactSearch(foldSearch(q))) !== -1 || item.compactPlain.indexOf(compactSearch(plainSearch(q))) !== -1)) return true;
+        var tokens = q.split(/\s+/).filter(Boolean);
+        var i;
+        for (i = 0; i < tokens.length; i++) {
+            var tok = tokens[i];
+            var tokFold = foldSearch(tok);
+            var tokPlain = plainSearch(tok);
+            var tokCompact = compactSearch(tok);
+            var hit = item.raw.indexOf(tok) !== -1
+                || item.fold.indexOf(tokFold) !== -1
+                || item.plain.indexOf(tokPlain) !== -1
+                || (tokCompact && item.compact.indexOf(tokCompact) !== -1);
+            if (!hit) return false;
+        }
+        return true;
+    }
+
     function askChoice(lines) {
         setSlot('');
         paintHud('Lieferung hat ' + lines.length + ' Positionen. Welches Teil geht zurück?', '');
-        var slot = setSlot('<div class="picks" id="sta-picks"></div>');
+        var slot = setSlot(''
+            + '<div class="pick-search">'
+            + '<input id="sta-pick-filter" type="text" placeholder="Suchen: Artikelnr., Teil, Marke …" autocomplete="off">'
+            + '<button type="button" class="pick-clear" id="sta-pick-clear" title="Filter leeren">×</button>'
+            + '</div>'
+            + '<div class="pick-meta" id="sta-pick-meta"></div>'
+            + '<div class="picks" id="sta-picks"><div class="picks-list" id="sta-picks-list"></div></div>');
+        var filterInput = slot.querySelector('#sta-pick-filter');
+        var clearBtn = slot.querySelector('#sta-pick-clear');
+        var meta = slot.querySelector('#sta-pick-meta');
         var box = slot.querySelector('#sta-picks');
+        var listBox = slot.querySelector('#sta-picks-list');
+        var items = lines.map(function (line, index) {
+            var lineText = textOf(line);
+            var info = parsePosition(lineText);
+            var grey = !returnableLine(line);
+            var blob = [info.name, info.brand, info.article, info.dealer, lineText].filter(Boolean).join(' ');
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = grey ? 'pick grey' : 'pick';
+            var title = document.createElement('b');
+            title.textContent = (info.name || 'Position ' + (index + 1)) + (info.brand ? ' | ' + info.brand : '');
+            var sub = document.createElement('span');
+            sub.textContent = [info.article, info.dealer && info.dealer !== info.article ? 'Händler ' + info.dealer : '', info.qty ? info.qty + ' Stk' : '', grey ? 'hier ausgegraut → nächstes Datum' : ''].filter(Boolean).join(' · ');
+            button.appendChild(title);
+            button.appendChild(sub);
+            return {
+                line: line,
+                button: button,
+                raw: blob.toLowerCase(),
+                fold: foldSearch(blob),
+                plain: plainSearch(blob),
+                compact: compactSearch(blob),
+                compactFold: compactSearch(foldSearch(blob)),
+                compactPlain: compactSearch(plainSearch(blob))
+            };
+        });
+        var emptyEl = document.createElement('div');
+        emptyEl.className = 'pick-empty';
+        emptyEl.style.display = 'none';
         return new Promise(function (resolve) {
             waitPick = resolve;
-            lines.forEach(function (line, index) {
-                var info = parsePosition(textOf(line));
-                var grey = !returnableLine(line);
-                var button = document.createElement('button');
-                button.type = 'button';
-                button.className = grey ? 'pick grey' : 'pick';
-                var title = document.createElement('b');
-                title.textContent = (info.name || 'Position ' + (index + 1)) + (info.brand ? ' | ' + info.brand : '');
-                var sub = document.createElement('span');
-                sub.textContent = [info.article, info.dealer && info.dealer !== info.article ? 'Händler ' + info.dealer : '', info.qty ? info.qty + ' Stk' : '', grey ? 'hier ausgegraut → nächstes Datum' : ''].filter(Boolean).join(' · ');
-                button.appendChild(title);
-                button.appendChild(sub);
-                button.addEventListener('click', function () { resolve(lines[index]); });
-                box.appendChild(button);
+            items.forEach(function (item) {
+                item.button.addEventListener('click', function () { resolve(item.line); });
+                listBox.appendChild(item.button);
+            });
+            listBox.appendChild(emptyEl);
+            function applyFilter() {
+                var query = filterInput.value || '';
+                clearBtn.classList.toggle('show', query.length > 0);
+                var shown = 0;
+                items.forEach(function (item) {
+                    var ok = matchesPickQuery(item, query);
+                    item.button.style.display = ok ? '' : 'none';
+                    if (ok) shown++;
+                });
+                meta.textContent = query.trim()
+                    ? (shown + ' von ' + items.length + ' Positionen')
+                    : (items.length + ' Positionen gefunden');
+                if (shown === 0) {
+                    emptyEl.textContent = 'Kein Treffer für „' + query.trim() + '“';
+                    emptyEl.style.display = '';
+                } else {
+                    emptyEl.style.display = 'none';
+                }
+            }
+            filterInput.addEventListener('input', applyFilter);
+            filterInput.addEventListener('keydown', function (event) {
+                if (event.key !== 'Enter') return;
+                var visibleItems = items.filter(function (item) { return item.button.style.display !== 'none'; });
+                if (visibleItems.length === 1) {
+                    event.preventDefault();
+                    resolve(visibleItems[0].line);
+                }
+            });
+            clearBtn.addEventListener('click', function () {
+                filterInput.value = '';
+                applyFilter();
+                try { filterInput.focus(); } catch (e) {}
             });
             var cancel = document.createElement('button');
             cancel.type = 'button';
@@ -1288,6 +1509,8 @@
             cancel.textContent = 'Abbrechen';
             cancel.addEventListener('click', function () { resolve(null); });
             box.appendChild(cancel);
+            applyFilter();
+            setTimeout(function () { try { filterInput.focus(); } catch (e) {} }, 30);
         }).then(function (picked) {
             waitPick = null;
             setSlot('');
@@ -1766,7 +1989,7 @@
             var readyInput = findSearchInput();
             if (readyInput) {
                 bindSearch(readyInput);
-                if (!hudFocused()) selectSearch();
+                if (!hudFocused()) scheduleSearchFocus();
             }
             return;
         }
@@ -1783,6 +2006,24 @@
         return !!(panel && document.activeElement && panel.contains(document.activeElement));
     }
 
+    function focusSearchSafe() {
+        if (!isLieferungen() || busy || hudFocused()) return;
+        var input = findSearchInput();
+        if (!input) return;
+        bindSearch(input);
+        var active = document.activeElement;
+        if (active === input) return;
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+        selectSearch();
+    }
+
+    function scheduleSearchFocus() {
+        focusSearchSafe();
+        setTimeout(focusSearchSafe, 180);
+        setTimeout(focusSearchSafe, 420);
+        setTimeout(focusSearchSafe, 750);
+    }
+
     function showEanState(ok, force) {
         if (!isLieferungen() || busy) return;
         if (!force && eanShown === ok) return;
@@ -1795,18 +2036,15 @@
 
     function runEanGuard(force) {
         if (eanRunning || busy || !isLieferungen()) return;
+        var wasEan = eanShown === true;
         eanRunning = true;
         eanLastTry = Date.now();
         ensureEan().then(function (ok) {
             eanRunning = false;
             showEanState(ok, force);
             var input = findSearchInput();
-            if (input) {
-                bindSearch(input);
-                if (ok && force && !hudFocused()) {
-                    try { input.focus(); } catch (e) {}
-                }
-            }
+            if (input) bindSearch(input);
+            if (ok && (force || !wasEan) && !hudFocused()) scheduleSearchFocus();
         }, function () {
             eanRunning = false;
         });
