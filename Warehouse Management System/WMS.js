@@ -33,6 +33,12 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.36",
+    date: "11.12.2026",
+    notes:
+      "• GettyGo Bestellungen & Lieferscheine (auch auf N4P-Packzetteln) werden jetzt im Packzettel-Fenster und in „Teile aus Packzettel“ mit GETTYGO-Badge & Auswahl-Button angezeigt.\n\n"
+  },
+  {
     version: "2.2.35",
     date: "04.12.2026",
     notes:
@@ -407,7 +413,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.35";
+const WMS_APP_VERSION = "2.2.36";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -2457,6 +2463,7 @@ function forceNotifyWssEinbuchenChat(stockId, wssSelected, gummiSelected) {
     try {
       var data = readPackzettelSheet_();
       var values = data && data.values ? data.values : [];
+      var n4pMap = pzBuildN4pOrderToStockMap_(values);
       var i;
       for (i = 0; i < values.length; i++) {
         var row = values[i];
@@ -2464,7 +2471,9 @@ function forceNotifyWssEinbuchenChat(stockId, wssSelected, gummiSelected) {
           row[3], row[4], row[5], row[6], row[8], row[1], row[7], row[13]
         ].join(" ");
         if (!hayContainsQuery_(hay, query)) continue;
-        var stockId = pzIsN4pRow_(row) ? pzN4pReferenzStock_(row) : String(row[5] || "").trim();
+        var stockId = pzIsN4pRow_(row)
+          ? pzN4pReferenzStock_(row)
+          : (pzIsGettygoRow_(row) ? pzResolveGettygoStock_(row, n4pMap) : String(row[5] || "").trim());
         if (!stockId) {
           var fromText = extractStockIdFromEmailText_(hay);
           if (fromText) stockId = fromText;
@@ -3888,11 +3897,15 @@ function getRefurbishmentCachePayload() {
     return pzIsWorkshopStockId_(row && row[6]);
   }
 
-  function packzettelRowLight_(row, rowNumber) {
+  function packzettelRowLight_(row, rowNumber, n4pMap) {
     var isN4 = pzIsN4pRow_(row);
+    var isGg = !isN4 && pzIsGettygoRow_(row);
     var refStock = isN4 ? pzN4pReferenzStock_(row) : "";
+    var ggStock = isGg ? pzResolveGettygoStock_(row, n4pMap) : "";
     var kennzeichen = String(row[6] || "").trim();
-    var shownStock = isN4 ? (refStock || String(row[5] || "").trim()) : String(row[5] || "").trim();
+    var shownStock = isN4
+      ? (refStock || String(row[5] || "").trim())
+      : (isGg ? (ggStock || String(row[5] || "").trim()) : String(row[5] || "").trim());
     return {
       row: rowNumber,
       messageDate: packzettelDateStr_(row[0]),
@@ -3931,10 +3944,10 @@ function getRefurbishmentCachePayload() {
     return { sheet: sheet, values: sheet.getRange(2, 1, lastRow - 1, 15).getValues() };
   }
 
-  function packzettelRowMatchesQuery_(row, query) {
+  function packzettelRowMatchesQuery_(row, query, resolvedStock) {
     if (!query) return true;
     var haystack = [
-      row[3], row[4], row[5], row[6], row[8], row[1], row[7], row[12], row[13]
+      row[3], row[4], row[5], row[6], row[8], row[1], row[7], row[12], row[13], resolvedStock || ""
     ].join(" ").toLowerCase().replace(/\s+/g, "");
     return haystack.indexOf(query) !== -1;
   }
@@ -3944,12 +3957,14 @@ function getRefurbishmentCachePayload() {
       var q = String(query || "").toLowerCase().replace(/\s+/g, "");
       var data = readPackzettelSheet_();
       var values = data.values;
+      var n4pMap = pzBuildN4pOrderToStockMap_(values);
       var matched = [];
       for (var i = 0; i < values.length; i++) {
         var row = values[i];
         if (!String(row[8] || "").trim() && !String(row[9] || "").trim() && !String(row[3] || "").trim()) continue;
-        if (!packzettelRowMatchesQuery_(row, q)) continue;
-        matched.push(packzettelRowLight_(row, i + 2));
+        var resolvedStock = pzIsGettygoRow_(row) ? pzResolveGettygoStock_(row, n4pMap) : "";
+        if (!packzettelRowMatchesQuery_(row, q, resolvedStock)) continue;
+        matched.push(packzettelRowLight_(row, i + 2, n4pMap));
       }
       matched.sort(function(a, b) {
         return String(b.messageDate).localeCompare(String(a.messageDate));
@@ -3967,17 +3982,22 @@ function getRefurbishmentCachePayload() {
       if (!want) return { success: true, entries: [], count: 0 };
       var data = readPackzettelSheet_();
       var values = data.values;
+      var n4pMap = pzBuildN4pOrderToStockMap_(values);
       var out = [];
       for (var i = 0; i < values.length; i++) {
         var row = values[i];
         if (pzIsN4pRow_(row)) {
-          if (pzN4pReferenzStock_(row) === want) out.push(packzettelRowLight_(row, i + 2));
+          if (pzN4pReferenzStock_(row) === want) out.push(packzettelRowLight_(row, i + 2, n4pMap));
+          continue;
+        }
+        if (pzIsGettygoRow_(row)) {
+          if (pzResolveGettygoStock_(row, n4pMap) === want) out.push(packzettelRowLight_(row, i + 2, n4pMap));
           continue;
         }
         var idNorm = normalizeStockId(row[5]);
         var rawHas = row[13] && normalizeStockId(row[13]).indexOf(want) !== -1;
         var subjHas = row[8] && normalizeStockId(row[8]).indexOf(want) !== -1;
-        if (idNorm === want || rawHas || subjHas) out.push(packzettelRowLight_(row, i + 2));
+        if (idNorm === want || rawHas || subjHas) out.push(packzettelRowLight_(row, i + 2, n4pMap));
       }
       out.sort(function(a, b) {
         return String(b.messageDate).localeCompare(String(a.messageDate));
@@ -4001,6 +4021,7 @@ function getRefurbishmentCachePayload() {
 
       var data = readPackzettelSheet_();
       var values = data.values;
+      var n4pMap = pzBuildN4pOrderToStockMap_(values);
       var out = [];
       for (var i = 0; i < values.length; i++) {
         var row = values[i];
@@ -4012,7 +4033,18 @@ function getRefurbishmentCachePayload() {
             if (refStock && refStock === normKeys[n]) { hitN4 = true; break; }
             if (orderKey && orderKey === normKeys[n]) { hitN4 = true; break; }
           }
-          if (hitN4) out.push(packzettelRowLight_(row, i + 2));
+          if (hitN4) out.push(packzettelRowLight_(row, i + 2, n4pMap));
+          continue;
+        }
+        if (pzIsGettygoRow_(row)) {
+          var ggStock = pzResolveGettygoStock_(row, n4pMap);
+          var ggHay = [row[3], row[4], row[5], row[8], row[13], ggStock]
+            .join(" ").toUpperCase().replace(/\s+/g, "");
+          var hitGg = false;
+          for (var g = 0; g < normKeys.length; g++) {
+            if ((ggStock && ggStock === normKeys[g]) || ggHay.indexOf(normKeys[g]) !== -1) { hitGg = true; break; }
+          }
+          if (hitGg) out.push(packzettelRowLight_(row, i + 2, n4pMap));
           continue;
         }
         var haystack = [row[3], row[4], row[5], row[8], row[13]]
@@ -4021,7 +4053,7 @@ function getRefurbishmentCachePayload() {
         for (var j = 0; j < normKeys.length; j++) {
           if (haystack.indexOf(normKeys[j]) !== -1) { hit = true; break; }
         }
-        if (hit) out.push(packzettelRowLight_(row, i + 2));
+        if (hit) out.push(packzettelRowLight_(row, i + 2, n4pMap));
       }
       out.sort(function(a, b) {
         return String(b.messageDate).localeCompare(String(a.messageDate));
@@ -4054,8 +4086,18 @@ function getRefurbishmentCachePayload() {
     }
   }
 
+function pzIsGettygoRow_(row) {
+  if (String((row && row[2]) || "") === "wm-order") return false;
+  var source = String((row && row[1]) || "").toLowerCase();
+  if (source.indexOf("gettygo") !== -1) return true;
+  var raw = String((row && row[13]) || "");
+  if (/gettygo\s+gmbh/i.test(raw) && /lieferscheinnummer/i.test(raw) && !/herstellername/i.test(raw)) return true;
+  return false;
+}
+
 function pzIsN4pRow_(row) {
   if (String((row && row[2]) || "") === "wm-order") return false;
+  if (pzIsGettygoRow_(row)) return false;
   var source = String((row && row[1]) || "").toLowerCase();
   var order = String((row && row[3]) || "").toUpperCase().replace(/\s+/g, "");
   var raw = String((row && row[13]) || "").toUpperCase();
@@ -4063,6 +4105,65 @@ function pzIsN4pRow_(row) {
   if (/^N4P\d{4,}/.test(order)) return true;
   if (/\bN4P\d{4,}/.test(raw)) return true;
   return false;
+}
+
+function pzBuildN4pOrderToStockMap_(values) {
+  var byOrder = {};
+  function put(key, sid) {
+    var k = String(key || "").replace(/\s+/g, "").toUpperCase();
+    if (!k || k.length < 5 || !sid) return;
+    if (!byOrder[k]) byOrder[k] = sid;
+  }
+  for (var i = 0; i < (values || []).length; i++) {
+    var row = values[i];
+    if (!pzIsN4pRow_(row)) continue;
+    var sid = pzN4pReferenzStock_(row);
+    if (!sid) continue;
+    var text = [row[3], row[4], row[8], row[13]].join("\n");
+    var n4s = text.match(/N4P\s?\d{4,}/gi) || [];
+    for (var j = 0; j < n4s.length; j++) {
+      var full = String(n4s[j]).replace(/\s+/g, "").toUpperCase();
+      put(full, sid);
+      put(full.replace(/^N4P/, ""), sid);
+    }
+    var banRe = /\b(?:gettygo(?:\s+gmbh)?|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*[-–—]\s*([A-Z0-9]{6,})\s*[-–—]\s*(\d{6,})/ig;
+    var bm;
+    while ((bm = banRe.exec(text))) {
+      var o1 = String(bm[1] || "").replace(/\s+/g, "").toUpperCase();
+      var o2 = String(bm[2] || "").replace(/\s+/g, "").toUpperCase();
+      put(o1, sid);
+      var o1z = o1.replace(/^0+/, "");
+      if (o1z.length >= 6) put(o1z, sid);
+      put(o2, sid);
+      var o2z = o2.replace(/^0+/, "");
+      if (o2z.length >= 6) put(o2z, sid);
+    }
+  }
+  return { byOrder: byOrder };
+}
+
+function pzResolveGettygoStock_(row, n4pMap) {
+  var direct = pzIsWorkshopStockId_(row && row[5]) || pzIsWorkshopStockId_(row && row[4]);
+  if (direct) return direct;
+  var byOrder = n4pMap && n4pMap.byOrder ? n4pMap.byOrder : null;
+  if (!byOrder) return "";
+  var hay = [row && row[3], row && row[4], row && row[8], row && row[13]].join("\n");
+  var n4s = hay.match(/N4P\s?\d{4,}/gi) || [];
+  var i;
+  for (i = 0; i < n4s.length; i++) {
+    var k = String(n4s[i]).replace(/\s+/g, "").toUpperCase();
+    if (byOrder[k]) return byOrder[k];
+    var k2 = k.replace(/^N4P/, "");
+    if (byOrder[k2]) return byOrder[k2];
+  }
+  var nums = hay.match(/\b\d{7,14}\b/g) || [];
+  for (i = 0; i < nums.length; i++) {
+    var n = String(nums[i]);
+    if (byOrder[n]) return byOrder[n];
+    var n0 = n.replace(/^0+/, "");
+    if (n0.length >= 6 && byOrder[n0]) return byOrder[n0];
+  }
+  return "";
 }
 
 function pzIsAagConfirmRow_(row) {
@@ -4159,6 +4260,7 @@ function pzParseWmOrderParts_(html) {
 function pzIsPartsSourceRow_(row) {
   if (pzIsWmOrderRow_(row)) return true;
   if (pzIsN4pRow_(row)) return true;
+  if (pzIsGettygoRow_(row)) return true;
   if (pzIsAlfahRow_(row)) return true;
   if (pzIsAagConfirmRow_(row)) return true;
   return pzHasArtikelTable_(row);
@@ -4167,8 +4269,133 @@ function pzIsPartsSourceRow_(row) {
 function pzParseRowParts_(row) {
   if (pzIsWmOrderRow_(row)) return pzParseWmOrderParts_(row[12]);
   if (pzIsAlfahRow_(row)) return pzParseAlfahPartsFromText_(row[13]);
+  if (pzIsGettygoRow_(row)) return pzParseGettygoPartsFromText_(row[13]);
   if (!pzIsN4pRow_(row) && pzIsAagConfirmRow_(row)) return pzParseAagConfirmParts_(row[13]);
   return pzParseN4pPartsFromText_(row[13]);
+}
+
+function pzSplitGettygoBrandAndName_(text) {
+  var s = String(text || "").replace(/\s+/g, " ").trim();
+  if (!s) return { hersteller: "", name: "" };
+  var tokens = s.split(/\s+/);
+  var brandBits = [];
+  var i = 0;
+  while (i < tokens.length - 1) {
+    var tok = String(tokens[i] || "").replace(/[,.:;]+$/g, "");
+    if (!tok || /\d/.test(tok)) break;
+    var allCaps = /^[A-ZÄÖÜ][A-ZÄÖÜ0-9+&.-]{1,20}$/.test(tok) && !/[a-zäöüß]/.test(tok);
+    var known = pzIsBrandToken_(tok);
+    if (!allCaps && !known) break;
+    brandBits.push(tokens[i]);
+    i++;
+  }
+  var name = tokens.slice(i).join(" ").trim();
+  if (!name || !/[a-zäöüß]/i.test(name)) return { hersteller: "", name: s };
+  return { hersteller: brandBits.join(" ").trim(), name: name };
+}
+
+function pzParseGettygoPartsFromText_(raw) {
+  var text = String(raw || "").replace(/\r/g, "\n");
+  if (!text.trim()) return [];
+  var headMatch = text.match(/\bPos\.?[\s\S]{0,100}\bMenge\b/i);
+  var slice = headMatch ? text.slice(headMatch.index + headMatch[0].length) : text;
+  var stopAt = slice.search(/\b(registergericht|ust-?idnr|geschäftsführer|geschaeftsfuehrer|iban|bic|steuernummer|seite\s+\d+\s+von)\b/i);
+  if (stopAt > 0) slice = slice.slice(0, stopAt);
+  var lines = slice.split(/\n/);
+  var items = [];
+  var cur = null;
+  var expectedPos = 1;
+  var kommRe = /\b(?:N4P\s?\d{4,}(?:\s*\/\s*\d{6,})?|\d{7,}\s*\/\s*\d{7,})\b/i;
+  var stockKommRe = /(?:^|\)\s+)([A-Z]{2}\d{4,8})(?:\s*\/\s*[A-Z0-9]+)?(?:\s+(\d{1,3}))?\s*$/;
+
+  function flushItem() {
+    if (!cur) return;
+    var descRaw = cur.descLines.join(" ").replace(/\s+/g, " ").trim();
+    var artnr = String(cur.artnr || "").trim();
+    var parenMatch = descRaw.match(/\(([^,()]+),\s*\d+\)\s*$/);
+    if (!artnr && parenMatch && parenMatch[1]) artnr = String(parenMatch[1]).trim();
+    var descClean = descRaw.replace(/\s*\([^()]*\)\s*$/, "").replace(/\s+/g, " ").trim();
+    var split = pzSplitGettygoBrandAndName_(descClean);
+    if (split.name && /[a-zäöüß]/i.test(split.name)) {
+      items.push({
+        name: split.name,
+        tag: "GETTYGO",
+        supplier: "GettyGo",
+        hersteller: split.hersteller,
+        herstellerArtnr: artnr,
+        menge: String(cur.menge || "1")
+      });
+    }
+    cur = null;
+  }
+
+  function processContentLine(item, line) {
+    var hm = line.match(/Hersteller-?Nr\.?\s*:\s*(.+)$/i);
+    if (hm && hm[1]) {
+      item.artnr = String(hm[1]).replace(/\s+/g, " ").trim();
+      return;
+    }
+    if (/^GTIN\s*:/i.test(line)) return;
+    var km = line.match(kommRe);
+    if (km) {
+      var before = line.slice(0, km.index).trim();
+      var after = line.slice(km.index + km[0].length).trim();
+      if (before) item.descLines.push(before);
+      item.hasKomm = true;
+      var qm = after.match(/^(\d{1,3})\b/);
+      if (qm && qm[1] && !item.menge) item.menge = qm[1];
+      return;
+    }
+    var sm = line.match(stockKommRe);
+    if (sm && pzIsWorkshopStockId_(sm[1])) {
+      var cutAt = sm.index + (line.charAt(sm.index) === ")" ? 1 : 0);
+      var beforeS = line.slice(0, cutAt).trim();
+      if (beforeS) item.descLines.push(beforeS);
+      item.hasKomm = true;
+      if (sm[2] && !item.menge) item.menge = sm[2];
+      return;
+    }
+    item.descLines.push(line);
+  }
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = String(lines[i] || "").replace(/\s+/g, " ").trim();
+    if (!line) continue;
+    if (/^(pos\.?|artikel|kommission|menge|lieferschein)$/i.test(line)) continue;
+    var leadPos = line.match(/^(\d{1,2})\s+(.+)$/);
+    if (leadPos && parseInt(leadPos[1], 10) === expectedPos && !/^gtin\b/i.test(leadPos[2])) {
+      if (!cur || cur.descLines.length) {
+        flushItem();
+        cur = { descLines: [], artnr: "", menge: "", hasKomm: false };
+        expectedPos++;
+        processContentLine(cur, leadPos[2].trim());
+        continue;
+      }
+    }
+    if (/^\d{1,3}$/.test(line)) {
+      var num = parseInt(line, 10);
+      if (!cur && num === expectedPos) {
+        cur = { descLines: [], artnr: "", menge: "", hasKomm: false };
+        expectedPos++;
+        continue;
+      }
+      if (cur && cur.descLines.length && !cur.menge && (cur.hasKomm || cur.artnr)) {
+        cur.menge = line;
+        continue;
+      }
+      if (cur && cur.menge && num === expectedPos) {
+        flushItem();
+        cur = { descLines: [], artnr: "", menge: "", hasKomm: false };
+        expectedPos++;
+        continue;
+      }
+      continue;
+    }
+    if (!cur) continue;
+    processContentLine(cur, line);
+  }
+  flushItem();
+  return pzDedupeParts_(items);
 }
 
 function pzParseAagConfirmParts_(raw) {
@@ -4281,6 +4508,7 @@ function pzLooksLikeArtNr_(s) {
   if (/^[A-Z]\d{1,4}$/i.test(t)) return true;
   if (/^\d{4,}[A-Z][A-Z0-9]*$/i.test(t) && t.length >= 8) return true;
   if (/^\d+[A-Z]\d+[A-Z0-9]*$/i.test(t) && t.length >= 8) return true;
+  if (/^\d{1,4}[A-Z]{1,4}\d{2,}[A-Z0-9.-]*$/.test(t) && t.length >= 5) return true;
   return false;
 }
 
@@ -4387,6 +4615,7 @@ function pzLocateSupplierHeader_(line) {
   take(/\blkq[_\s-]*stahlgruber\b/i, "STA", "Stahlgruber");
   take(/\bwessels\s*m(?:ü|ue?|u)ller\b/i, "WM", "Wessels Müller");
   take(/\bknoll(?=_|\b)/i, "KNOLL", "KNOLL");
+  take(/\bgettygo(?:\s+gmbh)?\b/i, "GETTYGO", "GettyGo");
   if (!best || best.tag !== "STA") take(/\bstahlgruber\b/i, "STA", "Stahlgruber");
   return best;
 }
@@ -4593,6 +4822,7 @@ function pzSupplierFromBanner_(label) {
   if (/STAHLGRUBER/.test(u)) return { tag: "STA", supplier: "Stahlgruber" };
   if (/KNOLL/.test(u)) return { tag: "KNOLL", supplier: "KNOLL" };
   if (/WESSELS|MULLER|MUELLER/.test(u)) return { tag: "WM", supplier: "Wessels Müller" };
+  if (/GETTYGO/.test(u)) return { tag: "GETTYGO", supplier: "GettyGo" };
   var bits = u.split(/[^A-Z0-9]+/).filter(function(b) { return !!b; });
   var tag = bits.length > 1 ? bits[bits.length - 1] : u.replace(/[^A-Z0-9]/g, "");
   if (tag.length > 8) tag = tag.slice(0, 8);
@@ -4660,6 +4890,40 @@ function pzLooksLikeRowStart_(tokens, i) {
   return false;
 }
 
+function pzIsTableArtToken_(tokens, idx, startIdx) {
+  if (!tokens || idx < 0 || idx >= tokens.length) return false;
+  var tok = pzCleanTok_(tokens[idx]);
+  if (!tok) return false;
+  if (pzLooksLikeArtNr_(tok)) return true;
+  if (/^\d{1,6}$/.test(tok)) return true;
+  if (/^[A-ZÄÖÜ]{1,3}$/.test(tok) && idx + 1 < tokens.length) {
+    var nxt = pzCleanTok_(tokens[idx + 1]);
+    if (pzLooksLikeArtNr_(nxt) || /^\d{1,6}$/.test(nxt)) return true;
+  }
+  if (idx > startIdx && /^[a-z]$/i.test(tok) && /\d/.test(String(tokens[idx - 1] || ""))) return true;
+  return false;
+}
+
+function pzStripDuplicateGrosshaendlerArt_(artTokens) {
+  if (!artTokens || artTokens.length <= 1) return artTokens || [];
+  var n = artTokens.length;
+  if (n % 2 === 0) {
+    var half = n / 2;
+    var sameHalf = true;
+    for (var h = 0; h < half; h++) {
+      var a = pzNormDash_(artTokens[h]).toUpperCase();
+      var b = pzNormDash_(artTokens[h + half]).toUpperCase();
+      if (a !== b) { sameHalf = false; break; }
+    }
+    if (sameHalf) return artTokens.slice(0, half);
+  }
+  var headCompact = artTokens.slice(0, -1).join("").replace(/[\s-]+/g, "").toUpperCase();
+  var tailCompact = String(artTokens[n - 1] || "").replace(/[\s-]+/g, "").toUpperCase();
+  if (headCompact && headCompact === tailCompact) return artTokens.slice(0, -1);
+  if (pzLooksLikeArtNr_(artTokens[n - 1])) return artTokens.slice(0, -1);
+  return artTokens;
+}
+
 function pzParseN4pTableParts_(raw, tag, supplier) {
   var text = String(raw || "").replace(/\r/g, "\n");
   var headerAt = text.search(/herstellername/i);
@@ -4668,6 +4932,7 @@ function pzParseN4pTableParts_(raw, tag, supplier) {
   var end = slice.search(/\b(bemerkung|unterschrift|geplante\s+arbeiten|weitere\s+positionen)\b/i);
   if (end > 0) slice = slice.slice(0, end);
   slice = slice.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\s*[-–—]\s*[A-Z0-9]+\s*[-–—]\s*\d{6,}/g, " ");
+  slice = slice.replace(/\bgettygo(?:\s+gmbh)?\s*[-–—]\s*[A-Z0-9]+\s*[-–—]\s*\d{6,}/ig, " ");
   slice = slice.replace(/herstellername[\s\S]*?\bgeliefert\??/ig, " ");
   var tokens = String(slice).split(/\s+/).filter(function(t) { return !!t && t !== "|" && t !== "☐"; });
   var out = [];
@@ -4689,18 +4954,36 @@ function pzParseN4pTableParts_(raw, tag, supplier) {
       hersteller += " " + brandTok;
       i++;
     }
+    var ghAt = -1;
+    for (var probe = i; probe < tokens.length && probe - i < 12; probe++) {
+      if (pzIsGrosshaendlerArtnr_(tokens[probe], tokens[probe + 1])) {
+        ghAt = probe;
+        break;
+      }
+      if (probe > i && !pzIsTableArtToken_(tokens, probe, i)) break;
+    }
     var art = [];
-    var guard = 0;
-    while (i < tokens.length && !pzIsGrosshaendlerArtnr_(tokens[i], tokens[i + 1]) && guard < 12) {
-      art.push(String(tokens[i]).replace(/[,.:;]+$/g, ""));
+    if (ghAt > i) {
+      while (i < ghAt) {
+        art.push(String(tokens[i]).replace(/[,.:;]+$/g, ""));
+        i++;
+      }
       i++;
-      guard++;
+      while (i < tokens.length && /^\d+$/.test(tokens[i])) {
+        i++;
+      }
+    } else {
+      var artStart = i;
+      var artTokens = [];
+      var guard = 0;
+      while (i < tokens.length && pzIsTableArtToken_(tokens, i, artStart) && guard < 14) {
+        artTokens.push(String(tokens[i]).replace(/[,.:;]+$/g, ""));
+        i++;
+        guard++;
+      }
+      art = pzStripDuplicateGrosshaendlerArt_(artTokens);
     }
-    if (i >= tokens.length || !pzIsGrosshaendlerArtnr_(tokens[i], tokens[i + 1]) || !art.length) continue;
-    i++;
-    while (i < tokens.length && /^\d+$/.test(tokens[i])) {
-      i++;
-    }
+    if (!art.length) continue;
     var nameBits = [];
     var menge = "";
     while (i < tokens.length) {
@@ -4734,10 +5017,11 @@ function pzFindAllSupplierHeaders_(text) {
     { re: /\bwessels\s*m(?:ü|ue?|u)ller\b/ig, tag: "WM", supplier: "Wessels Müller" },
     { re: /\bknoll(?=_|\b)/ig, tag: "KNOLL", supplier: "KNOLL" },
     { re: /\bstahlgruber\b/ig, tag: "STA", supplier: "Stahlgruber" },
+    { re: /\bgettygo(?:\s+gmbh)?\b/ig, tag: "GETTYGO", supplier: "GettyGo" },
     { re: /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\s*[-–—]\s*[A-Z0-9]+\s*[-–—]\s*\d{6,}/g, banner: true }
   ];
   var hits = [];
-  var knownRank = { STA: 0, KNOLL: 0, WM: 0, ALFAH: 0 };
+  var knownRank = { STA: 0, KNOLL: 0, WM: 0, ALFAH: 0, GETTYGO: 0 };
   for (var p = 0; p < patterns.length; p++) {
     var re = patterns[p].re;
     re.lastIndex = 0;
@@ -4838,6 +5122,15 @@ function pzCompactPartName_(name) {
     .replace(/[^a-z0-9]+/g, "");
 }
 
+function pzPartRichness_(p) {
+  var score = 0;
+  if (p.hersteller) score += 2;
+  if (p.herstellerArtnr) score += 3;
+  if (p.menge) score += 1;
+  score += Math.min(String(p.name || "").length, 80) / 100;
+  return score;
+}
+
 function pzDedupeParts_(parts) {
   var tmp = [];
   var i;
@@ -4856,13 +5149,39 @@ function pzDedupeParts_(parts) {
   var drop = {};
   var j;
   for (i = 0; i < tmp.length; i++) {
+    if (drop[i]) continue;
     var a = pzCompactPartName_(tmp[i].name);
-    if (a.length < 6) continue;
-    for (j = 0; j < tmp.length; j++) {
-      if (i === j || tmp[i].tag !== tmp[j].tag) continue;
-      if (tmp[i].herstellerArtnr && tmp[j].herstellerArtnr && tmp[i].herstellerArtnr !== tmp[j].herstellerArtnr) continue;
+    var artA = String(tmp[i].herstellerArtnr || "").toUpperCase().replace(/[^A-Z0-9]+/g, "");
+    for (j = i + 1; j < tmp.length; j++) {
+      if (drop[j] || tmp[i].tag !== tmp[j].tag) continue;
       var b = pzCompactPartName_(tmp[j].name);
-      if (b.length > a.length && b.indexOf(a) === 0) drop[i] = true;
+      var artB = String(tmp[j].herstellerArtnr || "").toUpperCase().replace(/[^A-Z0-9]+/g, "");
+      if (artA && artB && artA === artB) {
+        if (pzPartRichness_(tmp[j]) > pzPartRichness_(tmp[i])) {
+          drop[i] = true;
+          break;
+        }
+        drop[j] = true;
+        continue;
+      }
+      if (a && a === b && (!artA || !artB || artA === artB)) {
+        if (pzPartRichness_(tmp[j]) > pzPartRichness_(tmp[i])) {
+          drop[i] = true;
+          break;
+        }
+        drop[j] = true;
+      }
+    }
+  }
+  for (i = 0; i < tmp.length; i++) {
+    if (drop[i]) continue;
+    var a2 = pzCompactPartName_(tmp[i].name);
+    if (a2.length < 6) continue;
+    for (j = 0; j < tmp.length; j++) {
+      if (i === j || drop[j] || tmp[i].tag !== tmp[j].tag) continue;
+      if (tmp[i].herstellerArtnr && tmp[j].herstellerArtnr && tmp[i].herstellerArtnr !== tmp[j].herstellerArtnr) continue;
+      var b2 = pzCompactPartName_(tmp[j].name);
+      if (b2.length > a2.length && b2.indexOf(a2) === 0) drop[i] = true;
     }
   }
   var out = [];
@@ -4974,10 +5293,11 @@ function pzReferenzMatchesStock_(row, want) {
   return !!ref && ref === want;
 }
 
-function pzRowBelongsToStock_(row, stockId) {
+function pzRowBelongsToStock_(row, stockId, n4pMap) {
   var want = normalizeStockId(stockId);
   if (!want) return false;
   if (pzIsN4pRow_(row)) return pzReferenzMatchesStock_(row, want);
+  if (pzIsGettygoRow_(row)) return pzResolveGettygoStock_(row, n4pMap) === want;
   var stock = normalizeStockId(row && row[5]);
   var ref = normalizeStockId(row && row[4]);
   if (stock === want || ref === want) return true;
@@ -5002,12 +5322,13 @@ function getPackzettelPartsForStock(stockId) {
 
     var data = readPackzettelSheet_();
     var values = data.values || [];
+    var n4pMap = pzBuildN4pOrderToStockMap_(values);
     var parts = [];
     var usedOrders = {};
     for (var i = 0; i < values.length; i++) {
       var row = values[i];
       if (!pzIsPartsSourceRow_(row)) continue;
-      if (!pzRowBelongsToStock_(row, want)) continue;
+      if (!pzRowBelongsToStock_(row, want, n4pMap)) continue;
       var on = String(row[3] || "").toUpperCase().replace(/\s+/g, "");
       if (on && usedOrders[on]) continue;
       if (on) usedOrders[on] = true;
@@ -5020,8 +5341,10 @@ function getPackzettelPartsForStock(stockId) {
   }
 }
 
-function pzRowStockForSearch_(row) {
-  var sid = pzIsN4pRow_(row) ? pzN4pReferenzStock_(row) : (pzIsWorkshopStockId_(row[5]) || pzIsWorkshopStockId_(row[4]));
+function pzRowStockForSearch_(row, n4pMap) {
+  var sid = pzIsN4pRow_(row)
+    ? pzN4pReferenzStock_(row)
+    : (pzIsGettygoRow_(row) ? pzResolveGettygoStock_(row, n4pMap) : (pzIsWorkshopStockId_(row[5]) || pzIsWorkshopStockId_(row[4])));
   if (!sid) {
     var hay = [row[3], row[4], row[5], row[6], row[8], row[1], row[7], row[13]].join(" ");
     sid = pzIsWorkshopStockId_(extractStockIdFromEmailText_(hay));
@@ -5029,7 +5352,7 @@ function pzRowStockForSearch_(row) {
   return sid || "";
 }
 
-function pzBuildSearchIndex_(values) {
+function pzBuildSearchIndex_(values, n4pMap) {
   var map = {};
   var bad = {};
   function add(key, sid) {
@@ -5044,7 +5367,7 @@ function pzBuildSearchIndex_(values) {
   }
   for (var i = 0; i < (values || []).length; i++) {
     var row = values[i];
-    var sid = pzRowStockForSearch_(row);
+    var sid = pzRowStockForSearch_(row, n4pMap);
     if (!sid) continue;
     var text = [row[3], row[4], row[8], row[13]].join(" ");
     var seen = {};
@@ -5066,15 +5389,19 @@ function getPackzettelPartsCache() {
   try {
     var data = readPackzettelSheet_();
     var values = data.values || [];
+    var n4pMap = pzBuildN4pOrderToStockMap_(values);
     var byStock = {};
     var usedOrdersByStock = {};
-    var searchIndex = pzBuildSearchIndex_(values);
+    var searchIndex = pzBuildSearchIndex_(values, n4pMap);
     for (var i = 0; i < values.length; i++) {
       var row = values[i];
       var alfahRow = pzIsAlfahRow_(row);
       var n4Row = pzIsN4pRow_(row);
+      var ggRow = !n4Row && pzIsGettygoRow_(row);
       if (!pzIsPartsSourceRow_(row)) continue;
-      var want = n4Row ? pzN4pReferenzStock_(row) : (pzIsWorkshopStockId_(row[5]) || pzIsWorkshopStockId_(row[4]));
+      var want = n4Row
+        ? pzN4pReferenzStock_(row)
+        : (ggRow ? pzResolveGettygoStock_(row, n4pMap) : (pzIsWorkshopStockId_(row[5]) || pzIsWorkshopStockId_(row[4])));
       if (!want && alfahRow) {
         var plainA = pzRowPlainText_(row).toUpperCase();
         var mA = plainA.match(/\b([A-Z]{2}\d{4,8})\b/);

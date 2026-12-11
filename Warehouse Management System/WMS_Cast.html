@@ -448,6 +448,7 @@
     .pz-parts-count--wm { background: rgba(234, 88, 12, 0.16); color: #fdba74; }
     .pz-parts-count--sta { background: rgba(86, 211, 100, 0.16); color: #56d364; }
     .pz-parts-count--alfah { background: rgba(177, 75, 227, 0.16); color: #d7a4f5; }
+    .pz-parts-count--gettygo { background: rgba(20, 184, 166, 0.16); color: #2dd4bf; }
     .pz-parts-supplier-select {
       display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
       flex-shrink: 0;
@@ -481,6 +482,11 @@
       border-color: rgba(177, 75, 227, 0.55);
       background: rgba(177, 75, 227, 0.14);
       color: #d7a4f5;
+    }
+    .pz-parts-supplier-btn--gettygo {
+      border-color: rgba(20, 184, 166, 0.55);
+      background: rgba(20, 184, 166, 0.14);
+      color: #2dd4bf;
     }
     .pz-parts-toolbar {
       display: flex; justify-content: center; gap: 8px;
@@ -565,6 +571,7 @@
     .pz-parts-badge--wm { background: rgba(234, 88, 12, 0.16); color: #fdba74; }
     .pz-parts-badge--sta { background: rgba(86, 211, 100, 0.16); color: #56d364; }
     .pz-parts-badge--alfah { background: rgba(177, 75, 227, 0.16); color: #d7a4f5; }
+    .pz-parts-badge--gettygo { background: rgba(20, 184, 166, 0.16); color: #2dd4bf; }
     .pz-parts-actions {
       display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
       flex-shrink: 0;
@@ -1357,7 +1364,7 @@
       var html = '<div class="pz-parts-head"><span></span><span>Hersteller</span><span>Hersteller Artnr.</span><span>Artikelname</span><span>Menge</span><span></span></div>';
       var counts = {};
       var total = 0;
-      var order = ['KNOLL', 'WM', 'STA', 'ALFAH'];
+      var order = ['KNOLL', 'WM', 'STA', 'ALFAH', 'AAG', 'GETTYGO'];
       for (var i = 0; i < (parts || []).length; i++) {
         var p = parts[i] || {};
         var name = String(p.name || '');

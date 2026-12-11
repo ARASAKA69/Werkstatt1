@@ -338,7 +338,7 @@ function collectGmailLookupRows_(existingRowMap, incrementalSince) {
   }
 
   var afterQuery = getGmailSyncAfterQuery_(searchAfter);
-  var query = "(STOCK_ID OR label:N4P OR STELLANTIS OR DISTRIGO OR NEXIVE OR from:teileservice.de OR \"Unsere Lieferung\" OR UPS OR Sendungsverfolgung) after:" + afterQuery;
+  var query = "(STOCK_ID OR label:N4P OR from:gettygo.com OR from:gettygo.de OR STELLANTIS OR DISTRIGO OR NEXIVE OR from:teileservice.de OR \"Unsere Lieferung\" OR UPS OR Sendungsverfolgung) after:" + afterQuery;
   var maxPages = isIncremental ? 5 : 15;
   var seenThreads = {};
   var threads = fetchGmailThreadsSince_(query, cutoff, seenThreads, maxPages);
@@ -529,7 +529,7 @@ var PACKZETTEL_TIME_BUDGET_MS = 1200000;
 var PACKZETTEL_ENABLE_OCR = true;
 var PACKZETTEL_SYNC_PROPERTY_KEY = "PACKZETTEL_LAST_SYNC_MS";
 var PACKZETTEL_QUERY =
-  '(from:noreply@n4.parts OR from:alfah.de OR from:teileservice.de OR filename:Details.pdf OR subject:Packzettel OR subject:"Auftragsbestätigung" OR subject:"Unsere Lieferung") -from:noreply@wm.de -subject:"Online Bestellung" -subject:"Rückgabeantrag"';
+  '(from:noreply@n4.parts OR from:gettygo.com OR from:gettygo.de OR from:alfah.de OR from:teileservice.de OR filename:Details.pdf OR subject:Packzettel OR subject:"Auftragsbestätigung" OR subject:"Unsere Lieferung") -from:noreply@wm.de -subject:"Online Bestellung" -subject:"Rückgabeantrag"';
 
 function pzGetSyncCutoff_() {
   var cutoff = new Date();
@@ -591,8 +591,10 @@ function pzExtractOrderNumber_(text) {
   var t = String(text || "");
   var v = pzExtractField_(t, [
     /Online\s+Bestellung\s+([0-9]{5,})/i,
+    /Bestellung\s*\(\s*Nr\.?\s*([0-9]{5,})\s*\)/i,
     /Bestellung\s*Nr\.?\s*([0-9]{5,})/i,
     /Bestellnummer[:\s]+([0-9]{5,})/i,
+    /Lieferscheinnummer[:\s]+([0-9]{5,})/i,
     /Auftragsbest(?:ä|ae?)tigung\s*#\s*([0-9]{5,})/i,
     /Bestellung\s*#\s*([0-9]{5,})/i
   ]);
@@ -659,7 +661,8 @@ function pzExtractOrderDate_(text) {
   return pzExtractField_(text, [
     /Bestelldatum[:\s]+(\d{1,2}\.\d{1,2}\.\d{2,4})/i,
     /vom\s+(\d{1,2}\.\d{1,2}\.\d{2,4})/i,
-    /Bestelldatum[:\s]+(\d{1,2}\.\s*[A-Za-zÄÖÜäöü]+\s+\d{4})/i
+    /Bestelldatum[:\s]+(\d{1,2}\.\s*[A-Za-zÄÖÜäöü]+\s+\d{4})/i,
+    /\bDatum[:\s]+(\d{1,2}\.\d{1,2}\.\d{2,4})/i
   ]);
 }
 
@@ -765,7 +768,82 @@ function pzSafeFileName_(name, messageId) {
   return base + "__" + idTag + ".pdf";
 }
 
-function pzBuildRowFromPdf_(folder, message, attachment, sender, subject, msgDate, dedupKey) {
+function pzAddN4pLookupFromText_(map, text, stockId) {
+  var sid = pzIsWorkshopStockId_(stockId);
+  if (!map || !sid) return;
+  function put(key) {
+    var k = String(key || "").replace(/\s+/g, "").toUpperCase();
+    if (!k || k.length < 5) return;
+    if (!map[k]) map[k] = sid;
+  }
+  var t = String(text || "");
+  var n4s = t.match(/N4P\s?\d{4,}/gi) || [];
+  for (var i = 0; i < n4s.length; i++) {
+    var full = String(n4s[i]).replace(/\s+/g, "").toUpperCase();
+    put(full);
+    put(full.replace(/^N4P/, ""));
+  }
+  var banRe = /\b(?:gettygo(?:\s+gmbh)?|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\s*[-–—]\s*([A-Z0-9]{6,})\s*[-–—]\s*(\d{6,})/ig;
+  var bm;
+  while ((bm = banRe.exec(t))) {
+    var o1 = String(bm[1] || "").replace(/\s+/g, "").toUpperCase();
+    var o2 = String(bm[2] || "").replace(/\s+/g, "").toUpperCase();
+    put(o1);
+    var o1z = o1.replace(/^0+/, "");
+    if (o1z.length >= 6) put(o1z);
+    put(o2);
+    var o2z = o2.replace(/^0+/, "");
+    if (o2z.length >= 6) put(o2z);
+  }
+}
+
+function pzBuildN4pStockLookup_(sheet) {
+  var map = {};
+  if (sheet && sheet.getLastRow() >= 2) {
+    var vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, 14).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      var r = vals[i];
+      var sid = pzIsWorkshopStockId_(r[5]) || pzIsWorkshopStockId_(r[4]);
+      if (!sid) continue;
+      pzAddN4pLookupFromText_(map, [r[3], r[4], r[8], r[13]].join("\n"), sid);
+    }
+  }
+  try {
+    var lookupSheet = SpreadsheetApp.openById(GMAIL_LOOKUP_SHEET_ID).getSheetByName(GMAIL_LOOKUP_TAB);
+    if (lookupSheet && lookupSheet.getLastRow() >= 2) {
+      var lvals = lookupSheet.getRange(2, 1, lookupSheet.getLastRow() - 1, 2).getValues();
+      for (var j = 0; j < lvals.length; j++) {
+        var sk = String(lvals[j][0] || "").replace(/\s+/g, "").toUpperCase();
+        var lsid = pzIsWorkshopStockId_(lvals[j][1]);
+        if (sk.length >= 5 && lsid && !map[sk]) map[sk] = lsid;
+      }
+    }
+  } catch (e) {}
+  return map;
+}
+
+function pzResolveStockViaN4pLookup_(haystack, order, ref, lookup) {
+  if (!lookup) return "";
+  var text = [order, ref, haystack].join("\n");
+  var n4s = text.match(/N4P\s?\d{4,}/gi) || [];
+  var i;
+  for (i = 0; i < n4s.length; i++) {
+    var k = String(n4s[i]).replace(/\s+/g, "").toUpperCase();
+    if (lookup[k]) return lookup[k];
+    var k2 = k.replace(/^N4P/, "");
+    if (lookup[k2]) return lookup[k2];
+  }
+  var nums = text.match(/\b\d{7,14}\b/g) || [];
+  for (i = 0; i < nums.length; i++) {
+    var n = String(nums[i]);
+    if (lookup[n]) return lookup[n];
+    var n0 = n.replace(/^0+/, "");
+    if (n0.length >= 6 && lookup[n0]) return lookup[n0];
+  }
+  return "";
+}
+
+function pzBuildRowFromPdf_(folder, message, attachment, sender, subject, msgDate, dedupKey, n4pLookup) {
   var blob = attachment.copyBlob();
   var fileName = pzSafeFileName_(attachment.getName(), message.getId());
   var file;
@@ -787,6 +865,12 @@ function pzBuildRowFromPdf_(folder, message, attachment, sender, subject, msgDat
   var order = pzExtractOrderNumber_(haystack);
   var ref = pzExtractReference_(haystack, order);
   var stock = pzDeriveStockFromRef_(pzExtractStockId_(haystack), ref);
+  if (!stock && n4pLookup) {
+    stock = pzResolveStockViaN4pLookup_(haystack, order, ref, n4pLookup);
+  }
+  if (stock && n4pLookup && String(sender || "") === "n4.parts") {
+    pzAddN4pLookupFromText_(n4pLookup, haystack, stock);
+  }
 
   return [
     msgDate,
@@ -867,6 +951,7 @@ function pzIsExcludedMessage_(sender, subject) {
 function pzSenderLabel_(fromRaw) {
   var f = String(fromRaw || "").toLowerCase();
   if (f.indexOf("n4.parts") !== -1) return "n4.parts";
+  if (f.indexOf("gettygo") !== -1) return "gettygo.com";
   if (f.indexOf("wm.de") !== -1) return "wm.de";
   if (f.indexOf("alfah") !== -1) return "alfah.de";
   var m = String(fromRaw || "").match(/@([^>\s]+)/);
@@ -885,17 +970,19 @@ function pzCollectRows_(sheet, existingKeys, incrementalSince) {
   var seenThreads = {};
   var queries = [
     "from:noreply@n4.parts has:attachment after:" + afterQuery,
+    "(from:gettygo.com OR from:gettygo.de) has:attachment after:" + afterQuery,
     "from:alfah.de has:attachment after:" + afterQuery,
     "from:wm.de subject:\"Online Bestellung\" after:" + afterQuery,
     PACKZETTEL_QUERY + " after:" + afterQuery
   ];
   var threads = [];
   for (var qi = 0; qi < queries.length; qi++) {
-    var found = fetchGmailThreadsSince_(queries[qi], cutoff, seenThreads, qi < 3 ? 10 : (isIncremental ? 8 : 15));
+    var found = fetchGmailThreadsSince_(queries[qi], cutoff, seenThreads, qi < 4 ? 10 : (isIncremental ? 8 : 15));
     for (var ti = 0; ti < found.length; ti++) threads.push(found[ti]);
   }
 
   var folder = pzGetOrCreateFolder_();
+  var n4pLookup = pzBuildN4pStockLookup_(sheet);
   var buffer = [];
   var processed = 0;
   var added = 0;
@@ -960,7 +1047,7 @@ function pzCollectRows_(sheet, existingKeys, incrementalSince) {
           var dk = messageId + "|" + (pdfs[p].getName() || ("pdf" + p));
           if (existingKeys[dk]) continue;
           try {
-            buffer.push(pzBuildRowFromPdf_(folder, message, pdfs[p], sender, subject, msgDate, dk));
+            buffer.push(pzBuildRowFromPdf_(folder, message, pdfs[p], sender, subject, msgDate, dk, n4pLookup));
             existingKeys[dk] = true;
             processed++;
           } catch (rowErr) {
@@ -1030,6 +1117,7 @@ function pzRetryEmptyOcr_(sheet, maxDocs, budgetMs) {
   var startMs = Date.now();
   var ocred = 0;
   var remaining = 0;
+  var n4pLookup = pzBuildN4pStockLookup_(sheet);
   for (var i = values.length - 1; i >= 0; i--) {
     var row = values[i];
     if (String(row[2] || "") !== "pdf") continue;
@@ -1054,7 +1142,7 @@ function pzRetryEmptyOcr_(sheet, maxDocs, budgetMs) {
     var haystack = text + "\n" + String(row[8] || "");
     var order = pzExtractOrderNumber_(haystack) || String(row[3] || "");
     var ref = pzExtractReference_(haystack, order);
-    var stock = pzDeriveStockFromRef_(pzExtractStockId_(haystack), ref);
+    var stock = pzDeriveStockFromRef_(pzExtractStockId_(haystack), ref) || pzResolveStockViaN4pLookup_(haystack, order, ref, n4pLookup);
     var sheetRow = i + 2;
     sheet.getRange(sheetRow, 4, 1, 5).setValues([[
       order,
@@ -1093,6 +1181,7 @@ function reprocessPackzettelMissing() {
   var ocred = 0;
   var remaining = 0;
 
+  var n4pLookup = pzBuildN4pStockLookup_(sheet);
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
     var kind = String(row[2] || "");
@@ -1125,7 +1214,10 @@ function reprocessPackzettelMissing() {
     var haystack = text + "\n" + String(row[8] || "");
     var order = pzExtractOrderNumber_(haystack);
     var ref = pzExtractReference_(haystack, order);
-    var stock = pzDeriveStockFromRef_(pzExtractStockId_(haystack), ref);
+    var stock = pzDeriveStockFromRef_(pzExtractStockId_(haystack), ref) || pzResolveStockViaN4pLookup_(haystack, order, ref, n4pLookup);
+    if (stock && String(row[1] || "") === "n4.parts") {
+      pzAddN4pLookupFromText_(n4pLookup, haystack, stock);
+    }
     var kennz = pzExtractKennzeichen_(haystack);
     var oDate = pzExtractOrderDate_(haystack);
 
@@ -1180,6 +1272,54 @@ function backfillWmOrders() {
 
 function testBackfillWmOrders() {
   Logger.log(JSON.stringify(backfillWmOrders(), null, 2));
+}
+
+function backfillGettygoOrders() {
+  var sheet = pzGetOrCreateSheet_();
+  var existingKeys = pzReadExistingKeys_(sheet);
+  var cutoff = pzGetSyncCutoff_();
+  var query = "(from:gettygo.com OR from:gettygo.de) has:attachment after:" + getGmailSyncAfterQuery_(cutoff);
+  var threads = fetchGmailThreadsSince_(query, cutoff, {}, 10);
+  var folder = pzGetOrCreateFolder_();
+  var n4pLookup = pzBuildN4pStockLookup_(sheet);
+  var rows = [];
+  var startMs = Date.now();
+  var stopped = false;
+  for (var t = 0; t < threads.length; t++) {
+    if (Date.now() - startMs > 240000) { stopped = true; break; }
+    var messages = threads[t].getMessages();
+    for (var m = 0; m < messages.length; m++) {
+      var message = messages[m];
+      var msgDate = message.getDate();
+      if (msgDate.getTime() < cutoff.getTime()) continue;
+      var subject = String(message.getSubject() || "");
+      var sender = pzSenderLabel_(message.getFrom());
+      if (sender !== "gettygo.com") continue;
+      var atts = [];
+      try { atts = message.getAttachments() || []; } catch (e) { atts = []; }
+      for (var a = 0; a < atts.length; a++) {
+        var ct = String(atts[a].getContentType() || "").toLowerCase();
+        var an = String(atts[a].getName() || "").toLowerCase();
+        if (ct.indexOf("pdf") === -1 && an.indexOf(".pdf") === -1) continue;
+        var dk = message.getId() + "|" + (atts[a].getName() || ("pdf" + a));
+        if (existingKeys[dk]) continue;
+        try {
+          var row = pzBuildRowFromPdf_(folder, message, atts[a], sender, subject, msgDate, dk, n4pLookup);
+          if (row) {
+            rows.push(row);
+            existingKeys[dk] = true;
+          }
+        } catch (err) {}
+      }
+    }
+  }
+  pzAppendRows_(sheet, rows);
+  SpreadsheetApp.flush();
+  return { success: true, added: rows.length, threads: threads.length, partial: stopped };
+}
+
+function testBackfillGettygoOrders() {
+  Logger.log(JSON.stringify(backfillGettygoOrders(), null, 2));
 }
 
 function testReprocessPackzettel() {

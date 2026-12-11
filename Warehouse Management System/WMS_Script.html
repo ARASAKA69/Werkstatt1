@@ -119,6 +119,8 @@
     "knoll": true,
     "sta": true,
     "alfah": true,
+    "aag": true,
+    "gettygo": true,
     "va": true,
     "ha": true,
     "seng": true
@@ -5581,7 +5583,7 @@
     var html = '<div class="pz-parts-head"><span></span><span>Hersteller</span><span>Hersteller Artnr.</span><span>Artikelname</span><span>Menge</span><span></span></div>';
     var counts = {};
     var total = 0;
-    var order = ['KNOLL', 'WM', 'STA', 'ALFAH'];
+    var order = ['KNOLL', 'WM', 'STA', 'ALFAH', 'AAG', 'GETTYGO'];
     for (var i = 0; i < (parts || []).length; i++) {
       var p = parts[i] || {};
       var name = String(p.name || '');
@@ -5936,6 +5938,7 @@
       var srcColor = '#F27420';
       if(e.source && e.source.indexOf('n4') !== -1) srcColor = '#3FA0DB';
       else if(e.source && e.source.indexOf('alfah') !== -1) srcColor = '#B14BE3';
+      else if(e.source && e.source.indexOf('gettygo') !== -1) srcColor = '#2dd4bf';
       var stockCell = e.stockId
         ? '<span onclick="openPzEntryInWms(event, \'' + escapeHtml(e.stockId) + '\')" title="Auftrag in WMS laden" style="cursor:pointer;text-decoration:underline;">' + escapeHtml(e.stockId) + '</span>'
         : '-';
@@ -6904,6 +6907,7 @@
       var srcColor = '#F27420';
       if (e.source && e.source.indexOf('n4') !== -1) srcColor = '#3FA0DB';
       else if (e.source && e.source.indexOf('alfah') !== -1) srcColor = '#B14BE3';
+      else if (e.source && e.source.indexOf('gettygo') !== -1) srcColor = '#2dd4bf';
       var clickable = !!e.stockId;
       var isCurrent = clickable && normalizeStockInput(e.stockId) === wssEbCurrentStock;
       html += '<tr class="pz-row' + (isCurrent ? ' is-active' : '') + '"' + (clickable ? (' style="cursor:pointer;" onclick="resolveWssEbStock(\'' + escapeHtml(e.stockId) + '\')"') : ' style="opacity:0.5;"') + '>'
