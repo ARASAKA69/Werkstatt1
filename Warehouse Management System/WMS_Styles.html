@@ -10875,4 +10875,360 @@
     0%, 100% { box-shadow: 0 0 14px rgba(248, 81, 73, 0.32); }
     50% { box-shadow: 0 0 26px rgba(248, 81, 73, 0.65); }
   }
+
+  .save-lock-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 20500;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(5, 9, 15, 0.84);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+  .save-lock-overlay.open {
+    display: flex;
+  }
+  .save-lock-card {
+    position: relative;
+    width: min(560px, calc(100vw - 32px));
+    padding: 30px 34px 26px;
+    border-radius: 22px;
+    text-align: center;
+    background: linear-gradient(180deg, rgba(20, 24, 34, 0.98) 0%, rgba(11, 14, 20, 0.99) 100%);
+    border: 2px solid rgba(242, 116, 32, 0.58);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 36px rgba(242, 116, 32, 0.16);
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+  .save-lock-card.is-checking {
+    border-color: rgba(63, 160, 219, 0.72);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 36px rgba(63, 160, 219, 0.22);
+  }
+  .save-lock-card.is-ok {
+    border-color: rgba(86, 211, 100, 0.82);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 42px rgba(86, 211, 100, 0.26);
+  }
+  .save-lock-card.is-err {
+    border-color: rgba(248, 81, 73, 0.82);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 42px rgba(248, 81, 73, 0.24);
+  }
+  .save-lock-kicker {
+    margin-bottom: 8px;
+    color: var(--wms-orange);
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.8px;
+    text-transform: uppercase;
+  }
+  .save-lock-card.is-checking .save-lock-kicker { color: #3FA0DB; }
+  .save-lock-card.is-ok .save-lock-kicker { color: #56d364; }
+  .save-lock-card.is-err .save-lock-kicker { color: #f85149; }
+  .save-lock-title {
+    margin: 0 0 12px;
+    color: #f5f7fa;
+    font-size: clamp(20px, 2.8vw, 26px);
+    font-weight: 800;
+    line-height: 1.25;
+  }
+  .save-lock-target {
+    display: inline-block;
+    margin: 0 auto 18px;
+    padding: 7px 16px;
+    border-radius: 10px;
+    background: rgba(242, 116, 32, 0.14);
+    border: 1px solid rgba(242, 116, 32, 0.36);
+    color: #ff9c54;
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+  }
+  .save-lock-target:empty {
+    display: none;
+  }
+  .save-lock-progress-wrap {
+    margin: 0 0 18px;
+  }
+  .save-lock-progress-track {
+    position: relative;
+    width: 100%;
+    height: 14px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  .save-lock-progress-bar {
+    position: relative;
+    height: 100%;
+    width: 12%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #F27420 0%, #ffb04f 50%, #F27420 100%);
+    background-size: 200% 100%;
+    animation: saveLockBarMove 1.4s linear infinite;
+    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+  }
+  .save-lock-card.is-checking .save-lock-progress-bar {
+    background: linear-gradient(90deg, #2563eb 0%, #3FA0DB 50%, #2563eb 100%);
+    background-size: 200% 100%;
+  }
+  .save-lock-card.is-ok .save-lock-progress-bar {
+    width: 100% !important;
+    background: linear-gradient(90deg, #2da44e 0%, #56d364 100%);
+    animation: none;
+  }
+  .save-lock-card.is-err .save-lock-progress-bar {
+    background: linear-gradient(90deg, #dc2626 0%, #f85149 100%);
+    animation: none;
+  }
+  @keyframes saveLockBarMove {
+    0% { background-position: 200% 0; }
+    100% { background-position: 0% 0; }
+  }
+  .save-lock-progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    color: rgba(230, 235, 242, 0.82);
+  }
+  #saveLockElapsed {
+    font-variant-numeric: tabular-nums;
+    color: rgba(180, 190, 204, 0.78);
+    flex-shrink: 0;
+  }
+  .save-lock-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 0 14px;
+    text-align: left;
+  }
+  .save-lock-step {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .save-lock-step.is-running {
+    border-color: rgba(242, 116, 32, 0.42);
+    background: rgba(242, 116, 32, 0.09);
+  }
+  .save-lock-step.is-ok {
+    border-color: rgba(86, 211, 100, 0.42);
+    background: rgba(86, 211, 100, 0.09);
+  }
+  .save-lock-step.is-err {
+    border-color: rgba(248, 81, 73, 0.48);
+    background: rgba(248, 81, 73, 0.1);
+  }
+  .save-lock-step.is-warn {
+    border-color: rgba(245, 158, 11, 0.48);
+    background: rgba(245, 158, 11, 0.1);
+  }
+  .save-lock-step-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 800;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(230, 235, 242, 0.7);
+  }
+  .save-lock-step.is-ok .save-lock-step-icon {
+    background: rgba(86, 211, 100, 0.22);
+    color: #56d364;
+  }
+  .save-lock-step.is-err .save-lock-step-icon {
+    background: rgba(248, 81, 73, 0.22);
+    color: #f85149;
+  }
+  .save-lock-step.is-warn .save-lock-step-icon {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+  }
+  .save-lock-step-body {
+    min-width: 0;
+    flex: 1;
+  }
+  .save-lock-step-label {
+    color: #f0f4f8;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+  .save-lock-step-sub {
+    color: rgba(186, 196, 210, 0.8);
+    font-size: 12px;
+    font-weight: 600;
+    margin-top: 2px;
+    word-break: break-word;
+  }
+  .save-lock-detail {
+    margin: 0 0 12px;
+    padding: 11px 14px;
+    border-radius: 12px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.45;
+    color: #ffd5d2;
+    background: rgba(248, 81, 73, 0.14);
+    border: 1px solid rgba(248, 81, 73, 0.42);
+    word-break: break-word;
+  }
+  .save-lock-detail.is-info {
+    color: #cde8ff;
+    background: rgba(63, 160, 219, 0.14);
+    border-color: rgba(63, 160, 219, 0.42);
+  }
+  .save-lock-detail.is-ok {
+    color: #c8f7ce;
+    background: rgba(86, 211, 100, 0.14);
+    border-color: rgba(86, 211, 100, 0.42);
+  }
+  .save-lock-sheet-state {
+    margin: 0 0 16px;
+    padding: 11px 14px;
+    border-radius: 12px;
+    text-align: left;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.5;
+    color: #dce4ee;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .save-lock-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    justify-content: center;
+    margin-top: 6px;
+  }
+  .save-lock-btn {
+    min-width: 152px;
+    padding: 12px 18px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    font-size: 14px;
+    font-weight: 800;
+    cursor: pointer;
+    transition: filter 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+  .save-lock-btn[hidden] {
+    display: none;
+  }
+  .save-lock-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .save-lock-btn--primary {
+    background: var(--wms-orange);
+    color: #11161d;
+  }
+  .save-lock-btn--primary:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+  .save-lock-btn--recheck {
+    background: rgba(63, 160, 219, 0.18);
+    border-color: rgba(63, 160, 219, 0.58);
+    color: #8fd3ff;
+  }
+  .save-lock-btn--recheck:hover:not(:disabled) {
+    background: rgba(63, 160, 219, 0.28);
+    border-color: #3FA0DB;
+    color: #ffffff;
+  }
+  .save-lock-btn--ghost {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.2);
+    color: #e8edf4;
+  }
+  .save-lock-btn--ghost:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .save-lock-btn--danger {
+    background: rgba(248, 81, 73, 0.14);
+    border-color: rgba(248, 81, 73, 0.48);
+    color: #ff9c96;
+  }
+  .save-lock-btn--danger:hover:not(:disabled) {
+    background: rgba(248, 81, 73, 0.24);
+    color: #ffd5d2;
+  }
+  html[data-theme="light"] .save-lock-overlay {
+    background: rgba(20, 24, 30, 0.58);
+  }
+  html[data-theme="light"] .save-lock-card {
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24);
+  }
+  html[data-theme="light"] .save-lock-title,
+  html[data-theme="light"] .save-lock-step-label {
+    color: #111827;
+  }
+  html[data-theme="light"] .save-lock-progress-track {
+    background: rgba(15, 23, 42, 0.09);
+    border-color: rgba(15, 23, 42, 0.12);
+  }
+  html[data-theme="light"] .save-lock-progress-meta {
+    color: #334155;
+  }
+  html[data-theme="light"] #saveLockElapsed,
+  html[data-theme="light"] .save-lock-step-sub {
+    color: #475569;
+  }
+  html[data-theme="light"] .save-lock-step {
+    background: rgba(15, 23, 42, 0.03);
+    border-color: rgba(15, 23, 42, 0.1);
+  }
+  html[data-theme="light"] .save-lock-sheet-state {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #1e293b;
+  }
+  html[data-theme="light"] .save-lock-detail {
+    color: #991b1b;
+    background: #fef2f2;
+    border-color: #fca5a5;
+  }
+  html[data-theme="light"] .save-lock-detail.is-info {
+    color: #075985;
+    background: #f0f9ff;
+    border-color: #7dd3fc;
+  }
+  html[data-theme="light"] .save-lock-detail.is-ok {
+    color: #166534;
+    background: #f0fdf4;
+    border-color: #86efac;
+  }
+  html[data-theme="light"] .save-lock-btn--recheck {
+    background: #e0f2fe;
+    border-color: #0284c7;
+    color: #0369a1;
+  }
+  html[data-theme="light"] .save-lock-btn--ghost {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #1e293b;
+  }
+  html[data-theme="light"] .save-lock-btn--danger {
+    background: #fef2f2;
+    border-color: #ef4444;
+    color: #b91c1c;
+  }
 </style>

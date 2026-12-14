@@ -33,6 +33,12 @@ const WMS_WEB_APP_URL = "https://script.google.com/a/macros/auto1.com/s/AKfycbxb
 const WSS_CHAT_WEBHOOK_URL = "https://chat.googleapis.com/v1/spaces/AAQAClYphY0/messages?key=AIzaSyDdI0hCZtE6vySjMm-WEfRq3CPzqKqqsHI&token=EWcUXzhFOjX-bdHAbN6tFOWO08r-utt9cS1aqoqjcQc";
 const WMS_CHANGELOG_HISTORY = [
   {
+    version: "2.2.37",
+    date: "11.12.2026",
+    notes:
+      "• HUD Block einführung, google + Carol brauchen etwas länger in letzter zeit zum Speichern, daher wird bei jedem Speichern egal ob regal oder Carol das HUD gesperrt mit feedback, frei sobald fertig bzw. manuelles auslösen nochmal wenn was schief geht.\n\n"
+  },
+  {
     version: "2.2.36",
     date: "11.12.2026",
     notes:
@@ -413,7 +419,7 @@ const WMS_CHANGELOG_HISTORY = [
       "• Build-Nummer unten im Menü — weißt immer worauf du stehst"
   }
 ];
-const WMS_APP_VERSION = "2.2.36";
+const WMS_APP_VERSION = "2.2.37";
 const WMS_APP_CHANGELOG = (function () {
   var want = WMS_APP_VERSION;
   for (var i = 0; i < WMS_CHANGELOG_HISTORY.length; i++) {
@@ -6528,11 +6534,73 @@ function getAagLieferscheinByLs(receiptNumber) {
     }
   }
 
+  function verifyNachbestellungMainSaveState_(stockId, target) {
+    try {
+      var want = normalizeStockId(stockId);
+      if (!want) return { success: true, found: false, matches: false };
+      var grid = loadNachbestellungGrid_();
+      if (!grid) return { success: false, found: false, matches: false, message: "Nachbestellung-Tab nicht gefunden" };
+      var cols = grid.cols;
+      var openRows = [];
+      var anyRows = [];
+      for (var r = grid.headerIdx + 1; r < grid.data.length; r++) {
+        if (!cellMatchesStockId(grid.data[r][cols.stock], want)) continue;
+        var rec = { row: r + 1, data: grid.data[r] };
+        anyRows.push(rec);
+        if (!nachbestellungIsClosedStatus(cols.status >= 0 ? grid.data[r][cols.status] : "")) openRows.push(rec);
+      }
+      var use = openRows.length ? openRows : anyRows;
+      if (!use.length) return { success: true, found: false, matches: false };
+      var currentComments = [];
+      var currentRegal = "";
+      var currentStatus = "";
+      for (var i = 0; i < use.length; i++) {
+        var d0 = use[i].data;
+        if (cols.kommentar >= 0 && String(d0[cols.kommentar] || "").trim()) currentComments.push(String(d0[cols.kommentar]).trim());
+        else if (cols.teil >= 0 && String(d0[cols.teil] || "").trim()) currentComments.push(String(d0[cols.teil]).trim());
+        if (!currentRegal && cols.lagerort >= 0) {
+          currentRegal = normalizeRegalKeyForCount(d0[cols.lagerort]) || nachbestellungRegalUiFromCell(d0[cols.lagerort]);
+        }
+        if (!currentStatus && cols.status >= 0) {
+          currentStatus = String(d0[cols.status] || "").trim();
+        }
+      }
+      var joinedComment = currentComments.join("\n");
+      var wantC = formatAnlieferungPartLines_(target && target.text != null ? target.text : "");
+      var wantR = normalizeRegalKeyForCount(target && target.regal ? target.regal : "") || String(target && target.regal ? target.regal : "").trim();
+      var curRKey = normalizeRegalKeyForCount(currentRegal) || String(currentRegal || "").trim();
+      var kind = String((target && target.kind) || "");
+      var matches = false;
+      if (kind === "kommentarRegal") {
+        matches = (cols.kommentar < 0 || formatAnlieferungPartLines_(joinedComment) === wantC)
+          && (!wantR || curRKey === wantR);
+      } else if (kind === "einlagern") {
+        matches = !wantR || curRKey === wantR;
+      } else if (kind === "kommentar") {
+        matches = formatAnlieferungPartLines_(joinedComment) === wantC;
+      }
+      return {
+        success: true,
+        found: true,
+        source: "nachbestellung",
+        matches: matches,
+        kommentar: joinedComment,
+        status: currentStatus,
+        regal: currentRegal
+      };
+    } catch (err) {
+      return { success: false, found: false, matches: false, message: err && err.message ? err.message : String(err) };
+    }
+  }
+
   function verifyStockSaveState(stockId, target) {
     try {
       stockId = normalizeStockId(stockId);
       target = target || {};
       if (!stockId) return { success: false, found: false, matches: false };
+      if (String(target.source || "").toLowerCase() === "nachbestellung") {
+        return verifyNachbestellungMainSaveState_(stockId, target);
+      }
       var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Refurbisment List");
       if (!sheet) return { success: false, found: false, matches: false };
       var lastRow = Math.max(2, sheet.getLastRow());
@@ -6571,7 +6639,55 @@ function getAagLieferscheinByLs(receiptNumber) {
           regal: state.regal
         };
       }
+      var nbFallback = verifyNachbestellungMainSaveState_(stockId, target);
+      if (nbFallback && nbFallback.found) return nbFallback;
       return { success: true, found: false, matches: false };
+    } catch (err) {
+      return { success: false, found: false, matches: false, message: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  function verifyNachbestellungSaveState(sheetRow, fieldName, expectedValue, expectedStockId, expectedEntryId) {
+    try {
+      var ss = SpreadsheetApp.openById(NACHBESTELL_SHEET_ID);
+      var sheet = ss.getSheetByName(NACHBESTELL_TAB);
+      if (!sheet) return { success: false, found: false, matches: false, message: "Tab '" + NACHBESTELL_TAB + "' nicht gefunden!" };
+      var nbLayout = findNachbestellungSheetLayout(sheet);
+      var resolved = resolveNachbestellungTargetRow(sheet, nbLayout, sheetRow, expectedStockId, expectedEntryId);
+      if (!resolved.ok) return { success: true, found: false, matches: false, message: resolved.message };
+      var targetRow = resolved.row;
+      var lastCol = Math.max(1, Math.min(80, sheet.getLastColumn()));
+      var statusCol = nbLayout.statusCol > lastCol ? Math.min(NACHBESTELL_STATUS_COL, lastCol) : nbLayout.statusCol;
+      var lagerortCol = nbLayout.lagerortCol > lastCol ? Math.min(NACHBESTELL_REGAL_COL, lastCol) : nbLayout.lagerortCol;
+      var kommCol = findNachbestellungKommentarCol(sheet, nbLayout);
+      if (!(kommCol > 0)) kommCol = NACHBESTELL_KOMMENTAR_COL;
+      var curStatus = statusCol > 0 ? String(sheet.getRange(targetRow, statusCol).getValue() || "").trim() : "";
+      var rawRegal = lagerortCol > 0 ? sheet.getRange(targetRow, lagerortCol).getValue() : "";
+      var curRegal = nachbestellungRegalUiFromCell(rawRegal) || String(rawRegal == null ? "" : rawRegal).trim();
+      var curKomm = kommCol > 0 && kommCol <= lastCol ? String(sheet.getRange(targetRow, kommCol).getValue() || "") : "";
+      var matches = false;
+      if (fieldName === "status") {
+        var allowedSt = getNachbestellungStatusAllowedList(sheet, statusCol);
+        var rawSt = String(expectedValue || "").trim();
+        var wantSt = rawSt === "" ? "" : (nachbestellungStatusToSheetValue(rawSt, allowedSt) || rawSt);
+        matches = curStatus.toLowerCase() === String(wantSt || "").trim().toLowerCase();
+      } else if (fieldName === "regal") {
+        var allowedLv = getNachbestellungLagerortAllowedList(sheet, lagerortCol);
+        var rawRg = String(expectedValue || "").trim();
+        var wantRg = rawRg === "" ? "" : (nachbestellungLagerortToSheetValue(rawRg, allowedLv) || rawRg);
+        matches = nachbestellungLagerortVerifyMatch(wantRg, rawRegal);
+      } else if (fieldName === "kommentar" || fieldName === "comment") {
+        matches = curKomm.replace(/\r\n/g, "\n") === String(expectedValue == null ? "" : expectedValue).replace(/\r\n/g, "\n");
+      }
+      return {
+        success: true,
+        found: true,
+        row: targetRow,
+        matches: matches,
+        status: curStatus,
+        regal: curRegal,
+        kommentar: curKomm
+      };
     } catch (err) {
       return { success: false, found: false, matches: false, message: err && err.message ? err.message : String(err) };
     }

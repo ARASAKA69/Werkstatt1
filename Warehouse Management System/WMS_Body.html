@@ -1218,6 +1218,32 @@
   </div>
 </div>
 
+<div id="saveLockOverlay" class="save-lock-overlay" aria-hidden="true" role="alertdialog" aria-modal="true" aria-labelledby="saveLockTitle">
+  <div class="save-lock-card" id="saveLockCard">
+    <div class="save-lock-kicker" id="saveLockKicker">GOOGLE SHEET SYNC · HUD GESPERRT</div>
+    <div class="save-lock-title" id="saveLockTitle">Speichere im Google Sheet…</div>
+    <div class="save-lock-target" id="saveLockTarget"></div>
+    <div class="save-lock-progress-wrap">
+      <div class="save-lock-progress-track">
+        <div class="save-lock-progress-bar" id="saveLockProgressBar"></div>
+      </div>
+      <div class="save-lock-progress-meta">
+        <span id="saveLockProgressLabel">Verbinde mit Google Sheet…</span>
+        <span id="saveLockElapsed">0s</span>
+      </div>
+    </div>
+    <div class="save-lock-steps" id="saveLockSteps"></div>
+    <div class="save-lock-detail" id="saveLockDetail" hidden></div>
+    <div class="save-lock-sheet-state" id="saveLockSheetState" hidden></div>
+    <div class="save-lock-actions" id="saveLockActions">
+      <button type="button" class="save-lock-btn save-lock-btn--recheck" id="saveLockRecheckBtn" onclick="saveLockRecheck()" hidden>🔍 Sheet prüfen</button>
+      <button type="button" class="save-lock-btn save-lock-btn--primary" id="saveLockRetryBtn" onclick="saveLockRetry()" hidden>🔄 Erneut versuchen</button>
+      <button type="button" class="save-lock-btn save-lock-btn--ghost" id="saveLockManualFreeBtn" onclick="saveLockManualReleaseCarol()" hidden>✅ Carol fertig — HUD freigeben</button>
+      <button type="button" class="save-lock-btn save-lock-btn--danger" id="saveLockCancelBtn" onclick="saveLockAbort()" hidden>✖ Abbrechen</button>
+    </div>
+  </div>
+</div>
+
 <div id="unsavedLoadOverlay" class="unsaved-load-overlay" aria-hidden="true" role="alertdialog" aria-modal="true" aria-labelledby="unsavedLoadTitle">
   <div class="unsaved-load-card">
     <div class="stock-lock-kicker">Ungespeichert</div>
