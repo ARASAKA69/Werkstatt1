@@ -1,4 +1,4 @@
-# ARASAKA PRINT BRIDGE v1.4
+# ARASAKA PRINT BRIDGE v1.5
 # Commands:
 #   powershell -ExecutionPolicy Bypass -File .\arasaka-print-bridge.ps1
 #   powershell -ExecutionPolicy Bypass -File .\arasaka-print-bridge.ps1 stop
@@ -142,8 +142,46 @@ function Initialize-SumatraPDF {
     return $false
 }
 
+function Test-SpoolerRunning {
+    try {
+        $svc = Get-Service -Name Spooler -ErrorAction Stop
+        return ($svc.Status -eq 'Running')
+    } catch {
+        return $false
+    }
+}
+
+function Start-PrintSpooler {
+    try {
+        $svc = Get-Service -Name Spooler -ErrorAction Stop
+        if ($svc.Status -eq 'Running') { return $true }
+        if ($svc.Status -eq 'StartPending') {
+            $svc.WaitForStatus('Running', (New-TimeSpan -Seconds 10))
+            return ($svc.Status -eq 'Running')
+        }
+        Start-Service -Name Spooler -ErrorAction Stop
+        $svc.Refresh()
+        return ($svc.Status -eq 'Running')
+    } catch {
+        return $false
+    }
+}
+
 function Get-PrinterList {
-    try { @(Get-CimInstance Win32_Printer | Select-Object -ExpandProperty Name) } catch { @() }
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $list = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters | Where-Object { $_ })
+        if ($list.Count -gt 0) { return $list }
+    } catch { }
+    try {
+        $list = @(Get-Printer -ErrorAction Stop | Select-Object -ExpandProperty Name | Where-Object { $_ })
+        if ($list.Count -gt 0) { return $list }
+    } catch { }
+    try {
+        $list = @(Get-CimInstance Win32_Printer -ErrorAction Stop | Select-Object -ExpandProperty Name | Where-Object { $_ })
+        if ($list.Count -gt 0) { return $list }
+    } catch { }
+    return @()
 }
 
 function Receive-Pdf($url) {
@@ -185,6 +223,7 @@ function Convert-HtmlToPdf($htmlPath) {
 function Invoke-PdfPrint($filePath, $printerName, $copies) {
     if (-not $copies) { $copies = 1 }
     if (-not (Test-Path $SumatraPath)) { return "SumatraPDF not found at $SumatraPath" }
+    if (-not (Test-SpoolerRunning)) { return "Print Spooler service is not running" }
     for ($i = 0; $i -lt $copies; $i++) {
         $p = Start-Process -FilePath $SumatraPath -ArgumentList "-print-to `"$printerName`" -print-settings `"simplex`" -silent `"$filePath`"" -PassThru -WindowStyle Hidden
         $null = $p.WaitForExit(30000)
@@ -261,12 +300,41 @@ $config = Import-Config
 $running = $true
 
 Write-Host ""
-Write-Host "  ARASAKA PRINT BRIDGE v1.4" -ForegroundColor Cyan
+Write-Host "  ARASAKA PRINT BRIDGE v1.5" -ForegroundColor Cyan
 Write-Host "  Port $Port | Chrome headless" -ForegroundColor Cyan
 
-$allPrinters = Get-PrinterList
+$spoolerOk = Start-PrintSpooler
+if (-not $spoolerOk) {
+    Write-Host ""
+    Write-Host "  WARNUNG: Windows-Dienst 'Druckwarteschlange' (Spooler) laeuft nicht!" -ForegroundColor Red
+    Write-Host "  Ohne Druckwarteschlange koennen keine Drucker gefunden oder genutzt werden." -ForegroundColor Yellow
+    $ans = Read-Host "  Druckwarteschlange jetzt als Administrator starten? (J/N)"
+    if ($ans -match '^[jJyY]') {
+        try {
+            Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile", "-Command", "Start-Service Spooler" -Wait
+            Start-Sleep -Seconds 1
+            $spoolerOk = Test-SpoolerRunning
+        } catch {
+            Write-Host "  Start fehlgeschlagen: $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+    if ($spoolerOk) {
+        Write-Host "  Druckwarteschlange gestartet." -ForegroundColor Green
+    } else {
+        Write-Host "  Hinweis: Dienst manuell starten via services.msc -> Druckwarteschlange." -ForegroundColor Yellow
+    }
+}
 
-if (-not $config.printer -or ($allPrinters -notcontains $config.printer)) {
+$allPrinters = @(Get-PrinterList)
+
+if ($allPrinters.Count -eq 0) {
+    Write-Host ""
+    Write-Host "  WARNUNG: Keine Drucker gefunden." -ForegroundColor Red
+    if (-not $spoolerOk) {
+        Write-Host "  Ursache: Druckwarteschlange (Spooler) ist gestoppt." -ForegroundColor Yellow
+    }
+    Write-Host "  Bridge startet ohne Drucker (Drucken erst moeglich, sobald ein Drucker verfuegbar ist)." -ForegroundColor Yellow
+} elseif (-not $config.printer -or ($allPrinters -notcontains $config.printer)) {
     Write-Host ""
     Write-Host "  Kein Drucker konfiguriert. Bitte waehlen:" -ForegroundColor Yellow
     Write-Host ""
@@ -295,7 +363,8 @@ Write-Host "  SumatraPDF: $SumatraPath" -ForegroundColor DarkGray
 if ($ChromePath) { Write-Host "  Chrome: $ChromePath" -ForegroundColor DarkGray }
 else { Write-Host "  Chrome: NOT FOUND (HTML printing disabled)" -ForegroundColor Yellow }
 
-Write-Host "  Printer: $($config.printer)" -ForegroundColor Green
+if ($config.printer) { Write-Host "  Printer: $($config.printer)" -ForegroundColor Green }
+else { Write-Host "  Printer: NOT CONFIGURED" -ForegroundColor Yellow }
 Write-Host "  Printers:" -ForegroundColor DarkGray
 foreach ($p in $allPrinters) {
     if ($p -eq $config.printer) { Write-Host "    > $p" -ForegroundColor Green }
@@ -323,7 +392,7 @@ try {
             if ($m -eq "OPTIONS") { Send-Response $st 204 "No Content" "" }
             elseif ($m -eq "GET" -and $pa -eq "/status") {
                 Log "GET /status"
-                Ok $st @{ success=$true; service="arasaka-print-bridge"; version="1.4"; printer=$config.printer; configured=[bool]$config.printer }
+                Ok $st @{ success=$true; service="arasaka-print-bridge"; version="1.5"; printer=$config.printer; configured=[bool]$config.printer; spoolerRunning=(Test-SpoolerRunning) }
             }
             elseif ($m -eq "GET" -and $pa -like "/tyre-ean*") {
                 $ean = ""
@@ -336,12 +405,12 @@ try {
             }
             elseif ($m -eq "GET" -and $pa -eq "/printers") {
                 Log "GET /printers"
-                Ok $st @{ success=$true; printers=(Get-PrinterList); selected=$config.printer }
+                Ok $st @{ success=$true; printers=@(Get-PrinterList); selected=$config.printer; spoolerRunning=(Test-SpoolerRunning) }
             }
             elseif ($m -eq "POST" -and $pa -eq "/config") {
                 try { $d = $req.Body | ConvertFrom-Json; $np = $d.printer } catch { Err $st 400 "Bad JSON"; $client.Close(); continue }
                 if (-not $np) { Err $st 400 "Missing printer"; $client.Close(); continue }
-                if ((Get-PrinterList) -notcontains $np) { Err $st 400 "Printer not found"; $client.Close(); continue }
+                if (@(Get-PrinterList) -notcontains $np) { Err $st 400 "Printer not found"; $client.Close(); continue }
                 $config.printer = $np; Export-Config $config
                 Log "Printer set: $np"
                 Ok $st @{ success=$true; printer=$np }
