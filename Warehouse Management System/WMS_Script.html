@@ -6243,10 +6243,32 @@
     initPzPartsWindowChrome();
   }
 
+  function clampPzPartsDialog(dialog) {
+    if (!dialog || dialog.style.position !== 'fixed') return;
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var pad = 8;
+    var maxW = Math.max(320, vw - pad * 2);
+    var maxH = Math.max(260, vh - pad * 2);
+    var r = dialog.getBoundingClientRect();
+    var w = Math.max(Math.min(720, maxW), Math.min(r.width || maxW, maxW));
+    var h = Math.max(Math.min(420, maxH), Math.min(r.height || maxH, maxH));
+    var l = Math.max(pad, Math.min(r.left, vw - w - pad));
+    var t = Math.max(pad, Math.min(r.top, vh - h - pad));
+    dialog.style.left = Math.round(l) + 'px';
+    dialog.style.top = Math.round(t) + 'px';
+    dialog.style.width = Math.round(w) + 'px';
+    dialog.style.height = Math.round(h) + 'px';
+  }
+
   function initPzPartsWindowChrome() {
     var dialog = document.querySelector('#pzPartsModal .pz-parts-dialog');
-    if (!dialog || dialog.getAttribute('data-pz-chrome') === '1') return;
+    if (!dialog) return;
+    if (dialog.getAttribute('data-pz-chrome') === '1') {
+      clampPzPartsDialog(dialog);
+      return;
+    }
     dialog.setAttribute('data-pz-chrome', '1');
+    window.addEventListener('resize', function() { clampPzPartsDialog(dialog); });
     var head = dialog.querySelector('.nb-choose-head');
     if (head) {
       head.addEventListener('mousedown', function(e) {
@@ -6259,18 +6281,20 @@
         dialog.style.top = rect.top + 'px';
         dialog.style.width = rect.width + 'px';
         dialog.style.height = rect.height + 'px';
-        var sx = e.clientX, sy = e.clientY, ox = rect.left, oy = rect.top;
+        var sx = e.clientX, sy = e.clientY, ox = rect.left, oy = rect.top, ow = rect.width, oh = rect.height;
         function move(ev) {
+          var vw = window.innerWidth, vh = window.innerHeight, pad = 8;
           var nx = ox + (ev.clientX - sx);
           var ny = oy + (ev.clientY - sy);
-          nx = Math.max(8, Math.min(nx, window.innerWidth - 80));
-          ny = Math.max(8, Math.min(ny, window.innerHeight - 80));
+          nx = Math.max(pad, Math.min(nx, Math.max(pad, vw - ow - pad)));
+          ny = Math.max(pad, Math.min(ny, Math.max(pad, vh - oh - pad)));
           dialog.style.left = Math.round(nx) + 'px';
           dialog.style.top = Math.round(ny) + 'px';
         }
         function up() {
           document.removeEventListener('mousemove', move);
           document.removeEventListener('mouseup', up);
+          clampPzPartsDialog(dialog);
         }
         document.addEventListener('mousemove', move);
         document.addEventListener('mouseup', up);
@@ -6299,24 +6323,35 @@
       var sx = e.clientX, sy = e.clientY;
       var ow = rect.width, oh = rect.height, oLeft = rect.left, oTop = rect.top;
       function move(ev) {
+        var vw = window.innerWidth, vh = window.innerHeight, pad = 8;
+        var maxW = Math.max(320, vw - pad * 2);
+        var maxH = Math.max(260, vh - pad * 2);
+        var minW = Math.min(720, maxW), minH = Math.min(420, maxH);
         var dx = ev.clientX - sx, dy = ev.clientY - sy;
         var newL = oLeft, newT = oTop, newW = ow, newH = oh;
         if (dir.indexOf('e') !== -1) newW = ow + dx;
         if (dir.indexOf('s') !== -1) newH = oh + dy;
         if (dir.indexOf('w') !== -1) { newW = ow - dx; newL = oLeft + dx; }
         if (dir.indexOf('n') !== -1) { newH = oh - dy; newT = oTop + dy; }
-        newW = Math.max(720, Math.round(newW));
-        newH = Math.max(420, Math.round(newH));
+        newW = Math.max(minW, Math.round(newW));
+        newH = Math.max(minH, Math.round(newH));
         if (dir.indexOf('w') !== -1) newL = oLeft + (ow - newW);
         if (dir.indexOf('n') !== -1) newT = oTop + (oh - newH);
-        dialog.style.left = newL + 'px';
-        dialog.style.top = newT + 'px';
-        dialog.style.width = newW + 'px';
-        dialog.style.height = newH + 'px';
+        if (newL < pad) { newW -= (pad - newL); newL = pad; }
+        if (newT < pad) { newH -= (pad - newT); newT = pad; }
+        if (newL + newW > vw - pad) newW = vw - pad - newL;
+        if (newT + newH > vh - pad) newH = vh - pad - newT;
+        newW = Math.max(minW, Math.min(newW, maxW));
+        newH = Math.max(minH, Math.min(newH, maxH));
+        dialog.style.left = Math.round(newL) + 'px';
+        dialog.style.top = Math.round(newT) + 'px';
+        dialog.style.width = Math.round(newW) + 'px';
+        dialog.style.height = Math.round(newH) + 'px';
       }
       function up() {
         document.removeEventListener('mousemove', move);
         document.removeEventListener('mouseup', up);
+        clampPzPartsDialog(dialog);
       }
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
@@ -12188,7 +12223,7 @@
         defaultSize: { w: 1180, h: 820 }, openFn: 'openReifenModal', minFn: 'minimizeReifenModal', closeFn: 'closeReifenModal',
         session: function() { try { return (typeof reifenSessionActive !== 'undefined' && reifenSessionActive); } catch(e) { return false; } } },
       { id: 'wss', modalId: 'wssModal', dialogCls: 'reifen-dialog', headerCls: 'reifen-header', title: 'WSS Vasold', icon: '🪟',
-        defaultSize: { w: 760, h: 720 }, openFn: null, minFn: null, closeFn: 'closeWssModal', hideFromMenu: true, hideFromTaskbar: true },
+        defaultSize: { w: 760, h: 720 }, openFn: 'openWssModal', minFn: null, closeFn: 'closeWssModal', hideFromMenu: true, hideFromTaskbar: true },
       { id: 'wssEinbuchen', modalId: 'wssEinbuchenModal', dialogCls: 'nb-dialog', headerCls: 'nb-header', title: 'WSS Einbuchen', icon: '🪟',
         defaultSize: { w: 1400, h: 860 }, openFn: 'openWssEinbuchenModal', minFn: 'minimizeWssEinbuchenModal', closeFn: 'closeWssEinbuchenModal',
         session: function() { try { return !!wssEbSessionActive; } catch(e) { return false; } } }
@@ -12240,23 +12275,46 @@
     function saveBoundsFor(id, b) { var m = getBoundsMap(); m[id] = b; lsSet(LS_BOUNDS, m); }
     function boundsFor(id) { var m = getBoundsMap(); return m[id] || null; }
 
+    function getNavClearance() {
+      var nav = document.querySelector('body.wms-standalone .wms-nav-bar');
+      if (nav) {
+        var r = nav.getBoundingClientRect();
+        if (r && r.height > 0) {
+          var bottom = Math.max(r.height, r.bottom);
+          return Math.max(64, Math.min(Math.ceil(bottom) + 8, Math.floor(window.innerHeight * 0.45)));
+        }
+      }
+      return NAV_CLEARANCE;
+    }
     function defaultBounds(cfg) {
       var vw = window.innerWidth, vh = window.innerHeight;
-      var w = Math.min(cfg.defaultSize.w, Math.max(520, vw - 40));
-      var h = Math.min(cfg.defaultSize.h, Math.max(380, vh - NAV_CLEARANCE - 40));
+      var pad = 8;
+      var minTop = getNavClearance();
+      var availW = Math.max(320, vw - pad * 2);
+      var availH = Math.max(240, vh - minTop - pad);
+      var w = Math.min(cfg.defaultSize.w, availW);
+      var h = Math.min(cfg.defaultSize.h, availH);
       return {
-        left: Math.max(20, Math.round((vw - w) / 2)),
-        top: Math.max(NAV_CLEARANCE + 8, Math.round((vh - h) / 2)),
+        left: Math.max(pad, Math.round((vw - w) / 2)),
+        top: Math.max(minTop, Math.round(minTop + (availH - h) / 2)),
         width: w,
         height: h
       };
     }
     function clampBounds(b) {
       var vw = window.innerWidth, vh = window.innerHeight;
-      b.width  = Math.max(480, Math.min(b.width,  vw - 8));
-      b.height = Math.max(260, Math.min(b.height, vh - 16));
-      b.left   = Math.max(0, Math.min(b.left, vw - b.width));
-      b.top    = Math.max(4, Math.min(b.top,  vh - b.height));
+      var pad = 8;
+      var minTop = getNavClearance();
+      var maxW = Math.max(320, vw - pad * 2);
+      var maxH = Math.max(240, vh - minTop - pad);
+      var minW = Math.min(480, maxW);
+      var minH = Math.min(260, maxH);
+      b.width  = Math.max(minW, Math.min(Number(b.width) || maxW, maxW));
+      b.height = Math.max(minH, Math.min(Number(b.height) || maxH, maxH));
+      var maxLeft = Math.max(pad, vw - b.width - pad);
+      var maxTop  = Math.max(minTop, vh - b.height - pad);
+      b.left   = Math.max(pad, Math.min(isFinite(Number(b.left)) ? Number(b.left) : pad, maxLeft));
+      b.top    = Math.max(minTop, Math.min(isFinite(Number(b.top)) ? Number(b.top) : minTop, maxTop));
     }
     function applyBounds(dialog, b) {
       clampBounds(b);
@@ -12274,8 +12332,17 @@
       if (!modal) return;
       var dialog = modal.querySelector('.' + cfg.dialogCls);
       if (!dialog) return;
-      var b = boundsFor(cfg.id) || defaultBounds(cfg);
+      if (dialog.classList.contains('is-maximized')) {
+        applyBounds(dialog, maxBounds());
+        bringToFront(dialog);
+        return;
+      }
+      var saved = boundsFor(cfg.id);
+      var b = saved ? { left: saved.left, top: saved.top, width: saved.width, height: saved.height } : defaultBounds(cfg);
       applyBounds(dialog, b);
+      if (saved && (Math.round(saved.left) !== Math.round(b.left) || Math.round(saved.top) !== Math.round(b.top) || Math.round(saved.width) !== Math.round(b.width) || Math.round(saved.height) !== Math.round(b.height))) {
+        saveBoundsFor(cfg.id, { left: Math.round(b.left), top: Math.round(b.top), width: Math.round(b.width), height: Math.round(b.height) });
+      }
       bringToFront(dialog);
     }
 
@@ -12294,34 +12361,47 @@
     }
     function computeSnap(x, y) {
       var vw = window.innerWidth, vh = window.innerHeight;
-      var halfW = Math.floor(vw / 2);
-      var availTop = NAV_CLEARANCE + 4;
-      var availH = vh - availTop - 10;
-      var halfH = Math.floor(availH / 2);
-      var inTopBand = y < NAV_CLEARANCE + SNAP_CORNER;
+      var pad = 8;
+      var availTop = getNavClearance();
+      var availW = Math.max(320, vw - pad * 2);
+      var availH = Math.max(240, vh - availTop - pad);
+      var halfW = Math.floor((availW - 6) / 2);
+      var halfH = Math.floor((availH - 6) / 2);
+      var inTopBand = y < availTop + SNAP_CORNER;
       var inBottomBand = y > vh - SNAP_CORNER;
       var onLeft = x < SNAP_CORNER;
       var onRight = x > vw - SNAP_CORNER;
-      if (onLeft && inTopBand)    return { left: 4, top: availTop, width: halfW - 6, height: halfH, label: 'Oben links' };
-      if (onRight && inTopBand)   return { left: halfW + 2, top: availTop, width: halfW - 6, height: halfH, label: 'Oben rechts' };
-      if (onLeft && inBottomBand) return { left: 4, top: availTop + halfH + 2, width: halfW - 6, height: halfH - 4, label: 'Unten links' };
-      if (onRight && inBottomBand)return { left: halfW + 2, top: availTop + halfH + 2, width: halfW - 6, height: halfH - 4, label: 'Unten rechts' };
-      if (y < NAV_CLEARANCE + SNAP_EDGE) return { left: 4, top: availTop, width: vw - 8, height: availH - 6, label: 'Maximieren' };
-      if (x < SNAP_EDGE)           return { left: 4, top: availTop, width: halfW - 6, height: availH - 6, label: 'Linke Hälfte' };
-      if (x > vw - SNAP_EDGE)      return { left: halfW + 2, top: availTop, width: halfW - 6, height: availH - 6, label: 'Rechte Hälfte' };
+      if (onLeft && inTopBand)    return { left: pad, top: availTop, width: halfW, height: halfH, label: 'Oben links' };
+      if (onRight && inTopBand)   return { left: pad + halfW + 6, top: availTop, width: availW - halfW - 6, height: halfH, label: 'Oben rechts' };
+      if (onLeft && inBottomBand) return { left: pad, top: availTop + halfH + 6, width: halfW, height: availH - halfH - 6, label: 'Unten links' };
+      if (onRight && inBottomBand)return { left: pad + halfW + 6, top: availTop + halfH + 6, width: availW - halfW - 6, height: availH - halfH - 6, label: 'Unten rechts' };
+      if (y < availTop + SNAP_EDGE) return { left: pad, top: availTop, width: availW, height: availH, label: 'Maximieren' };
+      if (x < SNAP_EDGE)           return { left: pad, top: availTop, width: halfW, height: availH, label: 'Linke Hälfte' };
+      if (x > vw - SNAP_EDGE)      return { left: pad + halfW + 6, top: availTop, width: availW - halfW - 6, height: availH, label: 'Rechte Hälfte' };
       return null;
     }
 
     function startDrag(e, dialog, cfg) {
+      if (dialog.classList.contains('is-maximized')) {
+        dialog.classList.remove('is-maximized');
+      }
       var rect = dialog.getBoundingClientRect();
       var sx = e.clientX, sy = e.clientY;
       var ox = rect.left,   oy = rect.top;
+      var ow = rect.width,  oh = rect.height;
       var snap = null;
       ensureSnap();
       document.body.classList.add('wms-window-is-dragging');
       function move(ev) {
-        dialog.style.left = Math.round(ox + (ev.clientX - sx)) + 'px';
-        dialog.style.top  = Math.round(oy + (ev.clientY - sy)) + 'px';
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var pad = 8;
+        var minTop = getNavClearance();
+        var maxLeft = Math.max(pad, vw - ow - pad);
+        var maxTop = Math.max(minTop, vh - oh - pad);
+        var nx = Math.max(pad, Math.min(Math.round(ox + (ev.clientX - sx)), maxLeft));
+        var ny = Math.max(minTop, Math.min(Math.round(oy + (ev.clientY - sy)), maxTop));
+        dialog.style.left = nx + 'px';
+        dialog.style.top  = ny + 'px';
         snap = computeSnap(ev.clientX, ev.clientY);
         if (snap) {
           snapZone.hidden = false;
@@ -12339,9 +12419,10 @@
         document.removeEventListener('mouseup', up);
         document.body.classList.remove('wms-window-is-dragging');
         if (snapZone) snapZone.hidden = true;
-        if (snap) applyBounds(dialog, snap);
         var r = dialog.getBoundingClientRect();
-        saveBoundsFor(cfg.id, { left: r.left, top: r.top, width: r.width, height: r.height });
+        var finalB = snap ? { left: snap.left, top: snap.top, width: snap.width, height: snap.height } : { left: r.left, top: r.top, width: r.width, height: r.height };
+        applyBounds(dialog, finalB);
+        saveBoundsFor(cfg.id, { left: Math.round(finalB.left), top: Math.round(finalB.top), width: Math.round(finalB.width), height: Math.round(finalB.height) });
       }
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
@@ -12352,16 +12433,20 @@
       var sx = e.clientX, sy = e.clientY;
       var ow = rect.width,  oh = rect.height;
       var oLeft = rect.left, oTop = rect.top;
-      var MIN_W = 480, MIN_H = 260;
       var d = dir || 'se';
       var hasN = d.indexOf('n') !== -1;
       var hasS = d.indexOf('s') !== -1;
       var hasE = d.indexOf('e') !== -1;
       var hasW = d.indexOf('w') !== -1;
-      var cursorMap = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize' };
       document.body.classList.add('wms-window-is-resizing');
       document.body.setAttribute('data-wms-resize-dir', d);
       function move(ev) {
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var pad = 8;
+        var minTop = getNavClearance();
+        var maxW = Math.max(320, vw - pad * 2);
+        var maxH = Math.max(240, vh - minTop - pad);
+        var MIN_W = Math.min(480, maxW), MIN_H = Math.min(260, maxH);
         var dx = ev.clientX - sx;
         var dy = ev.clientY - sy;
         var newLeft = oLeft, newTop = oTop, newW = ow, newH = oh;
@@ -12375,17 +12460,16 @@
           newH = Math.max(MIN_H, Math.round(oh - dy));
           newTop = Math.round(oTop + (oh - newH));
         }
-        var vw = window.innerWidth, vh = window.innerHeight;
-        if (newLeft < 0) { newW += newLeft; newLeft = 0; }
-        if (newTop < NAV_CLEARANCE + 4) { newH += (newTop - (NAV_CLEARANCE + 4)); newTop = NAV_CLEARANCE + 4; }
-        if (newLeft + newW > vw - 4) newW = vw - 4 - newLeft;
-        if (newTop + newH > vh - 4) newH = vh - 4 - newTop;
-        newW = Math.max(MIN_W, newW);
-        newH = Math.max(MIN_H, newH);
-        dialog.style.left   = newLeft + 'px';
-        dialog.style.top    = newTop + 'px';
-        dialog.style.width  = newW + 'px';
-        dialog.style.height = newH + 'px';
+        if (newLeft < pad) { newW -= (pad - newLeft); newLeft = pad; }
+        if (newTop < minTop) { newH -= (minTop - newTop); newTop = minTop; }
+        if (newLeft + newW > vw - pad) newW = vw - pad - newLeft;
+        if (newTop + newH > vh - pad) newH = vh - pad - newTop;
+        newW = Math.max(MIN_W, Math.min(newW, maxW));
+        newH = Math.max(MIN_H, Math.min(newH, maxH));
+        dialog.style.left   = Math.round(newLeft) + 'px';
+        dialog.style.top    = Math.round(newTop) + 'px';
+        dialog.style.width  = Math.round(newW) + 'px';
+        dialog.style.height = Math.round(newH) + 'px';
       }
       function up() {
         document.removeEventListener('mousemove', move);
@@ -12393,7 +12477,9 @@
         document.body.classList.remove('wms-window-is-resizing');
         document.body.removeAttribute('data-wms-resize-dir');
         var r = dialog.getBoundingClientRect();
-        saveBoundsFor(cfg.id, { left: r.left, top: r.top, width: r.width, height: r.height });
+        var finalB = { left: r.left, top: r.top, width: r.width, height: r.height };
+        applyBounds(dialog, finalB);
+        saveBoundsFor(cfg.id, { left: Math.round(finalB.left), top: Math.round(finalB.top), width: Math.round(finalB.width), height: Math.round(finalB.height) });
       }
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
@@ -12468,7 +12554,9 @@
 
     function maxBounds() {
       var vw = window.innerWidth, vh = window.innerHeight;
-      return { left: 4, top: NAV_CLEARANCE + 4, width: vw - 8, height: vh - NAV_CLEARANCE - 14 };
+      var pad = 8;
+      var minTop = getNavClearance();
+      return { left: pad, top: minTop, width: Math.max(320, vw - pad * 2), height: Math.max(240, vh - minTop - pad) };
     }
     function toggleMaximize(dialog, cfg) {
       if (dialog.classList.contains('is-maximized')) {
@@ -12792,22 +12880,52 @@
     }
     winConfigs.forEach(wrapWindowFns);
 
-    window.addEventListener('resize', function() {
+    function reclampOpenWindows() {
       winConfigs.forEach(function(cfg) {
         var m = byId(cfg.modalId);
-        if (!m) return;
+        if (!m || !m.classList.contains('open')) return;
         var d = m.querySelector('.' + cfg.dialogCls);
         if (!d) return;
-        if (!d.style.left) return;
-        var b = {
-          left:   parseFloat(d.style.left)   || 0,
-          top:    parseFloat(d.style.top)    || NAV_CLEARANCE,
-          width:  parseFloat(d.style.width)  || 800,
-          height: parseFloat(d.style.height) || 600
-        };
+        if (d.classList.contains('is-maximized')) {
+          applyBounds(d, maxBounds());
+          return;
+        }
+        var b = d.style.left ? {
+          left:   parseFloat(d.style.left),
+          top:    parseFloat(d.style.top),
+          width:  parseFloat(d.style.width)  || cfg.defaultSize.w,
+          height: parseFloat(d.style.height) || cfg.defaultSize.h
+        } : (boundsFor(cfg.id) || defaultBounds(cfg));
         applyBounds(d, b);
       });
+    }
+
+    winConfigs.forEach(function(cfg) {
+      var m = byId(cfg.modalId);
+      if (!m || typeof MutationObserver === 'undefined') return;
+      var wasOpen = m.classList.contains('open');
+      if (wasOpen) openWindow(cfg);
+      new MutationObserver(function() {
+        var nowOpen = m.classList.contains('open');
+        if (nowOpen && !wasOpen) {
+          wasOpen = true;
+          openWindow(cfg);
+          opened[cfg.id] = cfg;
+          delete active[cfg.id];
+          updateAll();
+        } else if (!nowOpen && wasOpen) {
+          wasOpen = false;
+        }
+      }).observe(m, { attributes: true, attributeFilter: ['class'] });
     });
+
+    window.addEventListener('resize', reclampOpenWindows);
+    if (typeof ResizeObserver !== 'undefined') {
+      var navEl = document.querySelector('body.wms-standalone .wms-nav-bar');
+      if (navEl) {
+        new ResizeObserver(reclampOpenWindows).observe(navEl);
+      }
+    }
 
     var origLoadData = window.loadData;
     if (typeof origLoadData === 'function') {

@@ -4085,7 +4085,7 @@
     display: none;
     align-items: center;
     justify-content: center;
-    z-index: 10060;
+    z-index: 10110;
     padding: 16px;
     backdrop-filter: blur(3px);
   }
@@ -4094,6 +4094,8 @@
   }
   .nb-choose-dialog {
     width: min(560px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
     background: linear-gradient(180deg, rgba(23, 29, 38, 0.99) 0%, rgba(14, 19, 26, 0.99) 100%);
     border: 1px solid #2d3642;
     border-radius: 20px;
@@ -4215,12 +4217,13 @@
   .nb-choose-btn-txt { color: #fff; font-size: 16px; font-weight: 800; }
 
   .pz-parts-modal {
-    z-index: 10070;
+    z-index: 10120;
   }
   .pz-parts-dialog {
     width: min(1120px, calc(100vw - 32px));
-    height: min(820px, calc(100vh - 32px));
-    max-height: calc(100vh - 24px);
+    height: min(820px, calc(100dvh - 32px));
+    max-height: calc(100dvh - 24px);
+    max-width: calc(100vw - 16px);
     display: flex;
     flex-direction: column;
     position: relative;
@@ -6237,7 +6240,7 @@
     display: none;
     align-items: center;
     justify-content: center;
-    z-index: 10001;
+    z-index: 10130;
     padding: 24px;
   }
   .reifen-confirm.open {
@@ -6245,6 +6248,8 @@
   }
   .reifen-confirm-dialog {
     width: min(480px, 100%);
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
     background: linear-gradient(180deg, rgba(21, 27, 35, 0.99) 0%, rgba(14, 19, 26, 0.99) 100%);
     border: 1px solid #2d3642;
     border-radius: 18px;
@@ -7530,8 +7535,8 @@
     max-height: none !important;
     max-width: none !important;
     width: auto;
-    min-width: 480px;
-    min-height: 280px;
+    min-width: min(480px, calc(100vw - 16px));
+    min-height: min(260px, calc(100dvh - 120px));
     transition: box-shadow 0.22s ease, border-color 0.22s ease;
   }
   body.wms-standalone .overview-dialog.is-active-window,
@@ -8186,7 +8191,7 @@
   .wms-changelog-modal {
     position: fixed;
     inset: 0;
-    z-index: 10020;
+    z-index: 10120;
     display: none;
     align-items: center;
     justify-content: center;
@@ -8367,7 +8372,7 @@
   .wms-cast-modal {
     position: fixed;
     inset: 0;
-    z-index: 10030;
+    z-index: 10120;
     display: none;
     align-items: center;
     justify-content: center;
@@ -9941,7 +9946,7 @@
   .ai-modal {
     position: fixed;
     inset: 0;
-    z-index: 1400;
+    z-index: 10125;
     display: none;
     align-items: center;
     justify-content: center;
@@ -9955,7 +9960,7 @@
   .ai-dialog {
     position: relative;
     width: min(720px, 100%);
-    height: min(82vh, 760px);
+    height: min(82dvh, 760px);
     display: flex;
     flex-direction: column;
     background: linear-gradient(180deg, rgba(22, 27, 34, 0.99) 0%, rgba(13, 17, 23, 0.99) 100%);
@@ -9964,10 +9969,10 @@
     box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
     overflow: hidden;
     resize: both;
-    min-width: 340px;
-    min-height: 360px;
-    max-width: 96vw;
-    max-height: 94vh;
+    min-width: min(340px, calc(100vw - 28px));
+    min-height: min(360px, calc(100dvh - 28px));
+    max-width: calc(100vw - 28px);
+    max-height: calc(100dvh - 28px);
   }
   .ai-dialog::after {
     content: "";
