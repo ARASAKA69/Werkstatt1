@@ -12,6 +12,10 @@ var ALFAH_ORANGE = "#e69138";
 var ALFAH_DONE_GID = 1870949588;
 var ALFAH_DONE_TAB = "Alfah Geliefert";
 var ALFAH_DONE_TITLE = "Alfah Geliefert";
+var ALFAH_REKLA_EMAIL = "rekla@alfah.de";
+var ALFAH_MAIL_SECRET = "rtp_alfah_chase_2026_hemau";
+var ALFAH_OUTBOX_TAB = "_MailOutbox";
+var ALFAH_OUTBOX_HEADERS = ["ID", "Status", "Erstellt", "Gesendet", "Von", "An", "R-Nummer", "Thread-ID", "Betreff", "Text", "Fehler"];
 var ALFAH_HEADERS = ["Auftrag", "Stock-ID", "R-Nummer", "Teilenummer", "Name", "Lieferant", "Hersteller", "Datum", "Uhrzeit", "Wer"];
 
 function alfahOut_(value) {
@@ -51,10 +55,200 @@ function alfahRead_(params) {
   return params;
 }
 
+function alfahRememberBridgeUrl_() {
+  try {
+    var url = String(ScriptApp.getService().getUrl() || "").trim();
+    if (!/\/exec(\?.*)?$/i.test(url)) return;
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty("alfah_bridge_meta_url") === url) return;
+    var ss = alfahBook_();
+    var existing = ss.createDeveloperMetadataFinder().withKey("rtp_mail_bridge_url").find();
+    for (var i = 0; i < existing.length; i++) existing[i].remove();
+    ss.addDeveloperMetadata("rtp_mail_bridge_url", url, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
+    props.setProperty("alfah_bridge_meta_url", url);
+  } catch (err) {}
+}
+
+function alfahOutboxSheet_(createIfMissing) {
+  var ss = alfahBook_();
+  var sh = ss.getSheetByName(ALFAH_OUTBOX_TAB);
+  if (!sh) {
+    if (!createIfMissing) return null;
+    sh = ss.insertSheet(ALFAH_OUTBOX_TAB);
+    sh.getRange(1, 1, 1, ALFAH_OUTBOX_HEADERS.length).setValues([ALFAH_OUTBOX_HEADERS]);
+    try { sh.hideSheet(); } catch (err) {}
+  }
+  return sh;
+}
+
+function alfahResolveChaseSubject_(rNum, threadId, fallbackSub) {
+  var finalSub = fallbackSub || ("Re: " + (rNum || "Retoure") + " · Nachfrage Retoure");
+  try {
+    var th = null;
+    if (threadId) {
+      try { th = GmailApp.getThreadById(threadId); } catch (e1) { th = null; }
+    }
+    if (!th && rNum) {
+      var found = GmailApp.search('"' + rNum + '"', 0, 1);
+      if (found && found.length) th = found[0];
+    }
+    if (th) {
+      var orig = String(th.getFirstMessageSubject() || "").trim();
+      if (orig && (!rNum || orig.toUpperCase().indexOf(rNum) >= 0)) {
+        finalSub = /^re:\s*/i.test(orig) ? orig : ("Re: " + orig);
+      }
+    }
+  } catch (e2) {}
+  return finalSub;
+}
+
+function alfahSendChase_(params) {
+  if (String((params && params.secret) || "") !== ALFAH_MAIL_SECRET) {
+    return { ok: false, error: "Nicht autorisiert." };
+  }
+  var to = String((params && params.to) || ALFAH_REKLA_EMAIL).trim().toLowerCase();
+  if (!/@alfah\.de$/i.test(to)) {
+    return { ok: false, error: "Ungültiger Empfänger: " + to };
+  }
+  var body = String((params && params.body) || "").trim();
+  if (!body) return { ok: false, error: "Mail-Text fehlt." };
+  var rNum = String((params && params.rNumber) || "").trim().toUpperCase();
+  var fallbackSub = String((params && params.subject) || "").trim() || ("Re: " + (rNum || "Retoure") + " · Nachfrage Retoure");
+  var threadId = String((params && params.threadId) || "").trim();
+  var finalSub = alfahResolveChaseSubject_(rNum, threadId, fallbackSub);
+  GmailApp.sendEmail(to, finalSub, body);
+  return { ok: true, sent: true, sentFrom: alfahMailbox_(), to: to, subject: finalSub };
+}
+
+function alfahProcessOutbox_(retryErrors) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return { ok: true, busy: true, sent: 0, failed: 0, pending: 0, errors: [] };
+  try {
+    var sh = alfahOutboxSheet_(false);
+    if (!sh) return { ok: true, sent: 0, failed: 0, pending: 0, errors: [], noSheet: true };
+    var last = sh.getLastRow();
+    if (last < 2) return { ok: true, sent: 0, failed: 0, pending: 0, errors: [] };
+    var rows = sh.getRange(2, 1, last - 1, ALFAH_OUTBOX_HEADERS.length).getValues();
+    var sent = 0;
+    var failed = 0;
+    var pending = 0;
+    var errors = [];
+    var sender = "";
+    try { sender = String(Session.getEffectiveUser().getEmail() || "").trim(); } catch (eS1) {}
+    if (!sender) {
+      try { sender = String(Session.getActiveUser().getEmail() || "").trim(); } catch (eS2) {}
+    }
+    if (!sender) sender = alfahMailbox_() || ALFAH_INBOX;
+    var nowMs = Date.now();
+    var pruneRows = [];
+    for (var i = 0; i < rows.length; i++) {
+      var st = String(rows[i][1] || "").trim().toUpperCase();
+      if (st === "SENT") {
+        var sentMs = alfahStampMs_(rows[i][3], String(rows[i][3] || ""));
+        if (sentMs && nowMs - sentMs > 14 * 864e5) pruneRows.push(2 + i);
+        continue;
+      }
+      if (st !== "PENDING" && !(retryErrors && st === "ERROR")) continue;
+      pending++;
+      if (sent + failed >= 15) continue;
+      var rowNum = 2 + i;
+      var to = String(rows[i][5] || ALFAH_REKLA_EMAIL).trim().toLowerCase();
+      var rNum = String(rows[i][6] || "").trim().toUpperCase();
+      var threadId = String(rows[i][7] || "").trim();
+      var sub = String(rows[i][8] || "").trim();
+      var body = String(rows[i][9] || "").trim();
+      try {
+        if (!/@alfah\.de$/i.test(to)) throw new Error("Ungültiger Empfänger: " + to);
+        if (!body) throw new Error("Mail-Text fehlt.");
+        var finalSub = alfahResolveChaseSubject_(rNum, threadId, sub);
+        GmailApp.sendEmail(to, finalSub, body);
+        var stamp = Utilities.formatDate(new Date(), "Europe/Berlin", "dd.MM.yyyy HH:mm");
+        sh.getRange(rowNum, 2).setValue("SENT");
+        sh.getRange(rowNum, 4).setValue(stamp);
+        sh.getRange(rowNum, 5).setValue(sender);
+        sh.getRange(rowNum, 9).setValue(finalSub);
+        sh.getRange(rowNum, 11).setValue("");
+        sent++;
+      } catch (err) {
+        var msg = String(err && err.message ? err.message : err).slice(0, 300);
+        sh.getRange(rowNum, 2).setValue("ERROR");
+        sh.getRange(rowNum, 11).setValue(msg);
+        errors.push((rNum || ("Zeile " + rowNum)) + ": " + msg);
+        failed++;
+      }
+    }
+    for (var p = pruneRows.length - 1; p >= 0; p--) {
+      try { sh.deleteRow(pruneRows[p]); } catch (errP) {}
+    }
+    return { ok: true, sent: sent, failed: failed, pending: pending, sender: sender, errors: errors };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function alfahProcessOutbox() {
+  return alfahProcessOutbox_(false);
+}
+
+function alfahProcessOutboxMenu() {
+  var me = "";
+  try { me = String(Session.getActiveUser().getEmail() || "").trim().toLowerCase(); } catch (e1) {}
+  if (!me) {
+    try { me = String(Session.getEffectiveUser().getEmail() || "").trim().toLowerCase(); } catch (e2) {}
+  }
+  if (me && me !== ALFAH_INBOX.toLowerCase()) {
+    try {
+      SpreadsheetApp.getUi().alert("Achtung: Du bist als " + me + " angemeldet.\nBitte im Inkognito-Fenster als " + ALFAH_INBOX + " öffnen, damit Mails von " + ALFAH_INBOX + " gesendet werden.");
+    } catch (eUi) {}
+    return { ok: false, wrongAccount: me };
+  }
+  var res = alfahProcessOutbox_(true);
+  var lines = [
+    "Konto: " + (res.sender || me || ALFAH_INBOX),
+    "Gesendet: " + (res.sent || 0),
+    "Fehler: " + (res.failed || 0)
+  ];
+  if (res.noSheet) lines.push("Hinweis: Blatt _MailOutbox existiert noch nicht.");
+  else if (!res.pending) lines.push("Keine offenen (PENDING/ERROR) Mails in _MailOutbox.");
+  if (res.errors && res.errors.length) lines.push("\nFehlerdetails:\n" + res.errors.join("\n"));
+  try { SpreadsheetApp.getUi().alert(lines.join("\n")); } catch (eUi2) {}
+  return res;
+}
+
+function installAlfahMailOutbox() {
+  var me = "";
+  try { me = String(Session.getActiveUser().getEmail() || "").trim().toLowerCase(); } catch (e1) {}
+  if (!me) {
+    try { me = String(Session.getEffectiveUser().getEmail() || "").trim().toLowerCase(); } catch (e2) {}
+  }
+  if (me && me !== ALFAH_INBOX.toLowerCase()) {
+    try {
+      SpreadsheetApp.getUi().alert("Bitte in einem Inkognito-Fenster als " + ALFAH_INBOX + " anmelden und diesen Menüpunkt erneut ausführen, damit Mails von " + ALFAH_INBOX + " gesendet werden (aktuell: " + me + ").");
+    } catch (eUi) {}
+    return { ok: false, wrongAccount: me };
+  }
+  PropertiesService.getScriptProperties().setProperty(ALFAH_BOX_KEY, ALFAH_INBOX);
+  alfahOutboxSheet_(true);
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "alfahProcessOutbox") ScriptApp.deleteTrigger(triggers[i]);
+  }
+  ScriptApp.newTrigger("alfahProcessOutbox").timeBased().everyMinutes(1).create();
+  var res = alfahProcessOutbox();
+  try {
+    SpreadsheetApp.getUi().alert("Auto-Versand (Outbox alle 1 Min) für " + ALFAH_INBOX + " aktiviert!");
+  } catch (eUi2) {}
+  return res;
+}
+
 function alfahHandle_(params) {
   try {
+    alfahRememberBridgeUrl_();
     params = alfahRead_(params);
     var action = String((params && params.action) || "ping");
+    if (action === "sendChase") {
+      return alfahOut_(alfahSendChase_(params));
+    }
     if (action === "ping" || action === "setup") {
       alfahSheet_();
       return alfahOut_({ ok: true, tab: ALFAH_TAB });
@@ -462,6 +656,8 @@ function onOpen() {
       .addItem("Nachfrage gesendet (markierte Zeilen)", "alfahMarkNachfrage")
       .addItem("Mails jetzt lesen", "alfahScanMail")
       .addItem("Mail-Scan alle 30 Minuten", "installAlfahMailScan")
+      .addItem("Auto-Versand (Outbox 1 Min) aktivieren", "installAlfahMailOutbox")
+      .addItem("Outbox jetzt senden", "alfahProcessOutboxMenu")
       .addItem("Abgelehnt-Spalten aktualisieren", "alfahFitRejectMenu")
       .addItem("OEM_Teile abgleichen", "alfahSyncOemTeileMenu")
       .addToUi();
@@ -634,7 +830,8 @@ function alfahRejectText_(text) {
     || /keine\s+lagerware/i.test(t)
     || /keine\s+r[üu]ckgabem[öo]glichkeit/i.test(t)
     || /nicht\s+retourf[aä]hig|retourunf[aä]hig|nicht\s+retournierbar|nicht\s+r[üu]ckgabef[aä]hig/i.test(t)
-    || /frist\s*[üu]berschreitung|frist(?:en)?\s+(?:\S+\s+){0,3}(?:[üu]berschritten|verstrichen|abgelaufen)/i.test(t)
+    || /frist\s*[üu]berschreitung|(?:r[üu]ckgabe|retoure\w*|r[üu]cknahme)?(?:frist|zeit)(?:en)?\s+(?:\S+\s+){0,3}(?:[üu]berschritten|verstrichen|abgelaufen|vorbei)/i.test(t)
+    || /au[ßs]+erhalb[^.!?]{0,40}(?:r[üu]ckgabe|retoure|r[üu]cknahme|frist|zeit)/i.test(t)
     || /(?:r[üu]ckgabe|r[üu]cknahme|retoure|r[üu]cksendung)[^.!?]{0,60}nicht\s+(?:mehr\s+)?m[öo]glich/i.test(t)
     || /keine\s+(?:retoure|r[üu]ckgabe|r[üu]cknahme)\s+(?:anmelden|m[öo]glich|annehmen)/i.test(t)
     || /nicht\s+(?:mehr\s+)?zur\s+retoure/i.test(t)
@@ -742,7 +939,7 @@ function alfahMailDetail_(text, kind) {
   var parts = [];
   if (kind === "STORNO") parts.push("storniert");
   if (kind === "ABGELEHNT") {
-    if (/frist/i.test(t) && /[üu]berschr|verstrichen|abgelaufen/i.test(t)) parts.push("Rückgabefrist überschritten");
+    if ((/frist|r[üu]ckgabezeit|retouren?zeit/i.test(t) && /[üu]berschr|verstrichen|abgelaufen|vorbei/i.test(t)) || /au[ßs]+erhalb[^.!?]{0,40}(?:r[üu]ckgabe|retoure|r[üu]cknahme|frist|zeit)/i.test(t)) parts.push("Rückgabefrist überschritten");
     if (/nicht\s+retourf|retourunf|nicht\s+retournierbar|nicht\s+r[üu]ckgabef/i.test(t)) parts.push("nicht retourfähig");
     if (/keine\s+lagerware/i.test(t)) parts.push("keine Lagerware");
     if (/kein(?:en|e)?\s+lagerort/i.test(t)) parts.push("kein Lagerort");
@@ -801,6 +998,7 @@ function alfahStatusPaint_(kind) {
   if (kind === "RUECKFRAGE") return { text: "RÜCKFRAGE", bg: "#674ea7", fg: "#ffffff" };
   if (kind === "PRUEFUNG") return { text: "IN PRÜFUNG", bg: "#9fc5e8", fg: "#1f2933" };
   if (kind === "ANTWORT") return { text: "ANTWORT PRÜFEN", bg: "#c27ba0", fg: "#ffffff" };
+  if (kind === "NACHFRAGE") return { text: "NACHFRAGE GESENDET", bg: "#f6b26b", fg: "#1f2933" };
   return null;
 }
 
@@ -814,6 +1012,10 @@ function alfahHtmlText_(html) {
   s = s.replace(/&nbsp;/gi, " ");
   s = s.replace(/&amp;/gi, "&");
   s = s.replace(/&quot;/gi, "\"");
+  s = s.replace(/&szlig;/gi, "ß");
+  s = s.replace(/&auml;/g, "ä").replace(/&Auml;/g, "Ä");
+  s = s.replace(/&ouml;/g, "ö").replace(/&Ouml;/g, "Ö");
+  s = s.replace(/&uuml;/g, "ü").replace(/&Uuml;/g, "Ü");
   s = s.replace(/&#(\d+);/g, function(_, n) { return String.fromCharCode(parseInt(n, 10)); });
   s = s.replace(/&#x([0-9a-f]+);/gi, function(_, n) { return String.fromCharCode(parseInt(n, 16)); });
   return s;
@@ -916,14 +1118,14 @@ function alfahReadMessage_(msg, threadId, data, index) {
   if (!ids.length) ids = alfahIdsIn_(fresh);
   if (!ids.length) return;
   var scan = fresh.length >= 40 ? fresh : alfahFlat_(body);
-  var kind = alfahMailKind_(scan);
+  var text = alfahMailSnippet_(fresh.length >= 40 ? cut : body);
+  var kind = alfahMailKind_(scan) || alfahMailKind_(text);
   for (n = 0; n < ids.length; n++) {
     var seenRec = alfahRec_(data, ids[n]);
     if (when > seenRec.lastIn) seenRec.lastIn = when;
   }
   if (!kind && alfahNoiseMail_(fresh)) return;
-  var detail = kind ? alfahMailDetail_(scan, kind) : "";
-  var text = alfahMailSnippet_(fresh.length >= 40 ? cut : body);
+  var detail = kind ? alfahMailDetail_(kind === alfahMailKind_(scan) ? scan : text, kind) : "";
   for (n = 0; n < ids.length; n++) {
     alfahRememberMail_(alfahRec_(data, ids[n]), when, kind, detail, threadId, text);
   }
@@ -1073,7 +1275,7 @@ function alfahIsRueck_(text) {
 
 function alfahOurStatus_(text) {
   var t = String(text || "");
-  return t === "ABGELEHNT" || t === "STORNO" || alfahIsRueck_(t) || t === "VORBEREITET" || t === "RÜCKFRAGE" || t === "IN PRÜFUNG" || t === "ANTWORT PRÜFEN";
+  return t === "ABGELEHNT" || t === "STORNO" || alfahIsRueck_(t) || t === "VORBEREITET" || t === "RÜCKFRAGE" || t === "IN PRÜFUNG" || t === "ANTWORT PRÜFEN" || t === "NACHFRAGE GESENDET";
 }
 
 function alfahBox_() {
@@ -1082,7 +1284,7 @@ function alfahBox_() {
 
 function alfahSearchColor_(status) {
   if (status === "ABGELEHNT" || status === "STORNO" || alfahIsRueck_(status) || status === "RÜCKFRAGE" || status === "ANTWORT PRÜFEN") return "#ffffff";
-  if (status === "VORBEREITET" || status === "IN PRÜFUNG") return "#1f2933";
+  if (status === "VORBEREITET" || status === "IN PRÜFUNG" || status === "NACHFRAGE GESENDET") return "#1f2933";
   return ALFAH_BLUE;
 }
 
@@ -1249,38 +1451,63 @@ function alfahScanMail() {
           extraVals[i][0] = "keine Mail";
           extraChanged = true;
         }
+        var oldAsk = alfahStampMs_(extraVals[i][1], extraDisp[i][1]);
         if (rec && rec.ask) {
-          var oldAsk = alfahStampMs_(extraVals[i][1], extraDisp[i][1]);
           if (rec.ask > oldAsk + 60000) {
             extraVals[i][1] = alfahStampText_(rec.ask);
             extraChanged = true;
           }
         }
+        var rowAskMs = Math.max(oldAsk, rec && rec.ask ? rec.ask : 0);
         var snippet = rec ? ((rec.last && rec.last.text) || (rec.best && rec.best.text) || "") : "";
         if (snippet && extraDisp[i][2] !== snippet) {
           extraVals[i][2] = snippet;
           extraChanged = true;
         }
+        var curStatus = String(current[i][0] || "").trim();
+        var curInfo = String(current[i][1] || "").trim();
+        var curBg = String(rowBg[i][0] || "").toLowerCase();
         var manualMs = alfahManualLockMs_(statusNotes[i][0]);
-        var res = alfahDecide_(rec, manualMs);
+        var minMs = Math.max(manualMs, rowAskMs);
+        var res = alfahDecide_(rec, minMs);
+        var sheetMailText = String(extraVals[i][2] || extraDisp[i][2] || "").trim();
+        var lastMailMs = Math.max(alfahStampMs_(extraVals[i][0], extraDisp[i][0]), rec && rec.lastIn ? rec.lastIn : 0);
+        if ((!res || res.kind === "ANTWORT") && sheetMailText && (!minMs || lastMailMs > minMs)) {
+          var textKind = alfahMailKind_(sheetMailText);
+          if (textKind) {
+            res = {
+              kind: textKind,
+              when: lastMailMs || Date.now(),
+              detail: alfahMailDetail_(sheetMailText, textKind),
+              threadId: (res && res.threadId) || (rec && ((rec.last && rec.last.threadId) || (rec.best && rec.best.threadId))) || ""
+            };
+          }
+        }
         if (!res) {
-          if (!alfahSearchCurrent_(searchRich[i][0], key)) alfahPutSearch_(sheet, rowNumber, key, "", alfahSearchColor_(String(current[i][0] || "")));
+          var askWins = rowAskMs > 0 && (!lastMailMs || rowAskMs >= lastMailMs);
+          var replaceable = !curStatus || curStatus === "ANTWORT PRÜFEN" || curStatus === "RÜCKFRAGE" || curStatus === "IN PRÜFUNG";
+          if (askWins && replaceable) {
+            var askPaint = alfahStatusPaint_("NACHFRAGE");
+            var askTid = rec && ((rec.last && rec.last.threadId) || (rec.best && rec.best.threadId)) ? ((rec.last && rec.last.threadId) || (rec.best && rec.best.threadId)) : "";
+            var askUrl = alfahRichUrl_(mailRich[i][0]) || (askTid ? alfahThreadUrl_(askTid) : "");
+            alfahPaintRow_(sheet, rowNumber, askPaint, "Warten auf Alfah", askUrl, alfahSearchUrl_(key));
+            updated++;
+          } else if (!alfahSearchCurrent_(searchRich[i][0], key)) {
+            alfahPutSearch_(sheet, rowNumber, key, "", alfahSearchColor_(curStatus));
+          }
           continue;
         }
         var paint = alfahStatusPaint_(res.kind);
         if (!paint) continue;
-        var curStatus = String(current[i][0] || "").trim();
-        var curInfo = String(current[i][1] || "").trim();
-        var curBg = String(rowBg[i][0] || "").toLowerCase();
         var manualGreen = curInfo === "Alfah System" && alfahIsRueck_(curStatus);
         if (manualGreen && res.kind !== "RUECK" && res.kind !== "ABGELEHNT" && res.kind !== "STORNO") continue;
         if (res.kind === "ANTWORT") {
           var bestPaint = rec.best ? alfahStatusPaint_(rec.best.kind) : null;
-          if (curStatus && curStatus !== paint.text && curStatus !== (bestPaint ? bestPaint.text : "")) continue;
+          if (curStatus && curStatus !== paint.text && curStatus !== "NACHFRAGE GESENDET" && curStatus !== (bestPaint ? bestPaint.text : "")) continue;
           review++;
         }
         var info = alfahText_(res.detail);
-        var mailUrl = alfahThreadUrl_(res.threadId);
+        var mailUrl = (res.threadId ? alfahThreadUrl_(res.threadId) : "") || alfahRichUrl_(mailRich[i][0]);
         if (curStatus === paint.text && curInfo === info && curBg === paint.bg && alfahRichUrl_(mailRich[i][0]) === mailUrl) continue;
         alfahPaintRow_(sheet, rowNumber, paint, info, mailUrl, alfahSearchUrl_(key));
         updated++;
@@ -2285,7 +2512,6 @@ function staAppend_(entries) {
 var OEM_SHEET_ID = "13Oh7gDT8NAul2s0cwQUeaGwMcS3B2MYu0QOdFNMhXzM";
 var OEM_GID = 1905682522;
 var OEM_TAB = "OEM_Teile";
-var OEM_REPORT_MAIL = "francesco.berger@auto1.com,bastian.frankhauser@auto1.com";
 var OEM_AUTO_RE = /^Alfah (R-\d{4,}|ohne R-Nr)\b/;
 var OEM_AUTO_STATUS = { "": true, "offen": true, "in klärung": true, "zurückgegeben": true, "nicht rückgabefähig": true, "storniert": true };
 
@@ -2415,7 +2641,6 @@ function alfahSyncOemTeile() {
   var matched = 0;
   var updated = 0;
   var kept = 0;
-  var changes = [];
   var i;
   for (i = 0; i < data.length; i++) {
     var row = data[i];
@@ -2449,65 +2674,15 @@ function alfahSyncOemTeile() {
     sheet.getRange(rowNumber, statusCol + 1).setValue(best.status);
     sheet.getRange(rowNumber, noteCol + 1).setValue(nextNote);
     updated++;
-    changes.push({ row: rowNumber, stock: stock, oe: String(row[oeCol] || ""), oldStatus: curStatus, status: best.status, oldNote: curNote, note: nextNote });
   }
-  var mailed = false;
-  if (changes.length) {
-    try {
-      oemSendReport_(changes, matched, kept, sheet);
-      mailed = true;
-    } catch (errMail) {}
-  }
-  return { ok: true, matched: matched, updated: updated, kept: kept, mailed: mailed };
-}
-
-function oemEsc_(value) {
-  return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-function oemSendReport_(changes, matched, kept, sheet) {
-  var tz = Session.getScriptTimeZone() || "Europe/Berlin";
-  var stamp = Utilities.formatDate(new Date(), tz, "dd.MM.yyyy HH:mm");
-  var link = "https://docs.google.com/spreadsheets/d/" + OEM_SHEET_ID + "/edit#gid=" + sheet.getSheetId();
-  var cell = "border:1px solid #d0d7de;padding:4px 8px;font:12px Arial,sans-serif;vertical-align:top;";
-  var head = "background:#f6f8fa;font-weight:bold;" + cell;
-  var rows = changes.map(function (c) {
-    return "<tr>"
-      + "<td style=\"" + cell + "\"><a href=\"" + link + "&range=A" + c.row + "\">" + c.row + "</a></td>"
-      + "<td style=\"" + cell + "\">" + oemEsc_(c.stock) + "</td>"
-      + "<td style=\"" + cell + "\">" + oemEsc_(c.oe) + "</td>"
-      + "<td style=\"" + cell + "\">" + oemEsc_(c.oldStatus || "leer") + "</td>"
-      + "<td style=\"" + cell + "font-weight:bold;\">" + oemEsc_(c.status) + "</td>"
-      + "<td style=\"" + cell + "\">" + oemEsc_(c.oldNote || "leer") + "</td>"
-      + "<td style=\"" + cell + "\">" + oemEsc_(c.note) + "</td>"
-      + "</tr>";
-  }).join("");
-  var html = "<div style=\"font:13px Arial,sans-serif;\">"
-    + "<p><b>OEM_Teile Abgleich " + oemEsc_(stamp) + "</b></p>"
-    + "<p>Gesetzt: " + changes.length + " · Treffer gesamt: " + matched + " · Von Hand gesetzt, nicht angefasst: " + kept + "</p>"
-    + "<table style=\"border-collapse:collapse;\"><tr>"
-    + "<th style=\"" + head + "\">Zeile</th><th style=\"" + head + "\">Stock-ID</th><th style=\"" + head + "\">OE-Nr</th>"
-    + "<th style=\"" + head + "\">Status vorher</th><th style=\"" + head + "\">Status neu</th>"
-    + "<th style=\"" + head + "\">Notiz vorher</th><th style=\"" + head + "\">Notiz neu</th></tr>"
-    + rows + "</table>"
-    + "<p><a href=\"" + link + "\">OEM_Teile öffnen</a></p></div>";
-  var text = "OEM_Teile Abgleich " + stamp + "\nGesetzt: " + changes.length + "\n\n" + changes.map(function (c) {
-    return "Zeile " + c.row + " | " + c.stock + " | " + c.oe + " | " + (c.oldStatus || "leer") + " -> " + c.status + " | " + c.note;
-  }).join("\n");
-  MailApp.sendEmail({
-    to: OEM_REPORT_MAIL,
-    subject: "OEM_Teile Abgleich " + stamp + " · " + changes.length + " geändert",
-    body: text,
-    htmlBody: html,
-    name: "Alfah Retouren"
-  });
+  return { ok: true, matched: matched, updated: updated, kept: kept };
 }
 
 function alfahSyncOemTeileMenu() {
   var res;
   try { res = alfahSyncOemTeile(); } catch (err) { res = { ok: false, error: String(err && err.message ? err.message : err) }; }
   var msg = res.ok
-    ? "Treffer: " + res.matched + "\nGesetzt: " + res.updated + "\nVon Hand gesetzt, nicht angefasst: " + res.kept + (res.updated ? "\nReport-Mail: " + (res.mailed ? "raus an " + OEM_REPORT_MAIL : "fehlgeschlagen") : "")
+    ? "Treffer: " + res.matched + "\nGesetzt: " + res.updated + "\nVon Hand gesetzt, nicht angefasst: " + res.kept
     : "Fehler: " + res.error;
   try { SpreadsheetApp.getUi().alert("OEM_Teile Abgleich", msg, SpreadsheetApp.getUi().ButtonSet.OK); } catch (err2) {}
   return res;

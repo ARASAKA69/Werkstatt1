@@ -31,11 +31,12 @@
     rueckfrage: { label: "Rückfrage", bar: "violet" },
     pruefung: { label: "In Prüfung", bar: "cyan" },
     antwort: { label: "Antwort prüfen", bar: "pink" },
+    nachfrage: { label: "Nachfrage gesendet", bar: "orange" },
     geliefert: { label: "Geliefert", bar: "green" },
     sonstige: { label: "Sonstige", bar: "" },
     done: { label: "In der Liste", bar: "green" }
   };
-  var EDIT_STATES = ["offen", "veranlasst", "bereit", "vorbereitet_mail", "rueckfrage", "pruefung", "antwort", "abgelehnt", "storno"];
+  var EDIT_STATES = ["offen", "nachfrage", "veranlasst", "bereit", "vorbereitet_mail", "rueckfrage", "pruefung", "antwort", "abgelehnt", "storno"];
   var STATE_FILTERS = [
     { v: "", l: "Alle Status" },
     { v: "chase", l: "Nachhaken (rot, ≥ 7 Tage)" },
@@ -780,7 +781,7 @@
     });
     h += "</div>";
 
-    var stateList = ["offen", "rueckfrage", "antwort", "pruefung", "veranlasst", "vorbereitet_mail", "bereit", "sonstige"].filter(function (k) { return cnt[k]; }).map(function (k) {
+    var stateList = ["offen", "nachfrage", "rueckfrage", "antwort", "pruefung", "veranlasst", "vorbereitet_mail", "bereit", "sonstige"].filter(function (k) { return cnt[k]; }).map(function (k) {
       return { k: STATE_INFO[k].label, n: cnt[k], a: "alfah:" + k, bar: STATE_INFO[k].bar };
     });
     var supCnt = {};
@@ -854,7 +855,19 @@
     return "https://accounts.google.com/AccountChooser?Email=" + encodeURIComponent(inbox) + "&continue=" + encodeURIComponent(target);
   }
 
-  function sendChaseMail(r, cardEl, onDone) {
+  function applyChaseResult(r, res) {
+    if (!r || !res) return;
+    r.ask = res.ask || r.ask;
+    r.askMs = Date.now();
+    r.askDays = 0;
+    r.chase = res.chase || "orange";
+    if (res.state) r.state = res.state;
+    if (res.info != null) r.info = res.info;
+    if (res.notes) r.notes = res.notes;
+    if (res.notesRaw != null) r.notesRaw = res.notesRaw;
+  }
+
+  function openChaseManual(r, cardEl, onDone) {
     if (!r) return;
     markLastWorked(r, true);
     window.open(chaseComposeUrl(r), "_blank", "noopener");
@@ -869,12 +882,73 @@
     if (cardEl) cardEl.classList.add("busy");
     call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
       if (cardEl) cardEl.classList.remove("busy");
-      r.ask = res.ask || r.ask;
-      r.askMs = Date.now();
-      r.chase = res.chase || "orange";
-      if (res.notes) r.notes = res.notes;
-      if (res.notesRaw != null) r.notesRaw = res.notesRaw;
+      applyChaseResult(r, res);
       toast("Rückfrage-Mail geöffnet & notiert · " + rowLabel(r), "ok");
+      renderNav();
+      render();
+      if (S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid) openEntry(r);
+      else focusLastWorked({ smooth: true, pulse: true });
+      if (onDone) onDone();
+      load(false);
+    }, function () {
+      if (cardEl) cardEl.classList.remove("busy");
+      if (onDone) onDone();
+    });
+  }
+
+  function openBridgeSetup(r, currentUrl, errHint) {
+    S.drawer = { type: "bridge" };
+    var h = "<div class=\"form nice-form\">" +
+      "<div class=\"form-intro\">" +
+        "<div class=\"form-intro-t\">Automatischen Mail-Versand verbinden</div>" +
+        "<div class=\"form-intro-s\">" + (errHint ? esc(errHint) : "Füge hier einmalig den Web-App-Link (<code>/exec</code>) von <b>alfah-retoure-sheet.gs</b> ein (bereitgestellt als <b>ersatzteile.hemau@autohero.com</b> mit <b>Ausführen als: Ich</b> &amp; <b>Zugriff: Jeder</b>). Danach sendet jeder Klick auf <b>Rückfrage senden</b> die Mail automatisch direkt von <b>ersatzteile.hemau@autohero.com</b> an <b>rekla@alfah.de</b>.") + "</div>" +
+      "</div>" +
+      "<label class=\"field\"><span>Alfah Sheet Web-App URL</span><input id=\"brUrl\" class=\"mono\" autocomplete=\"off\" value=\"" + esc(currentUrl || "") + "\" placeholder=\"https://script.google.com/macros/s/.../exec\"></label>" +
+      "<div class=\"form-actions\">" +
+        "<button type=\"button\" class=\"btn ghost\" id=\"brManual\">Stattdessen in Gmail öffnen</button>" +
+        "<button type=\"button\" class=\"btn orange\" id=\"brSave\">Speichern &amp; sofort senden</button>" +
+      "</div>" +
+    "</div>";
+    showDrawer("<span>Auto-Versand einrichten</span>" + tabPill("alfah"), "Einmalige Einrichtung für alle Nutzer", h, true);
+    var inp = $("brUrl");
+    if (inp) { inp.focus(); inp.select(); }
+    $("brManual").onclick = function () {
+      closeDrawer();
+      openChaseManual(r, null);
+    };
+    $("brSave").onclick = function () {
+      var url = inp ? inp.value.trim() : "";
+      if (!url) return toast("Bitte den Web-App-Link einfügen.", "err");
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = "Verbinde…";
+      call("rtpSaveMailBridgeUrl", [url], function () {
+        if (S.data) S.data.hasMailBridge = true;
+        toast("Auto-Versand gespeichert — sende Rückfrage…", "ok");
+        closeDrawer();
+        sendChaseMail(r, null);
+      }, function () {
+        btn.disabled = false;
+        btn.textContent = "Speichern & sofort senden";
+      });
+    };
+  }
+
+  function sendChaseMail(r, cardEl, onDone) {
+    if (!r) return;
+    markLastWorked(r, false);
+    if (r.tab !== "alfah") return openChaseManual(r, cardEl, onDone);
+    var entryUid = r.uid;
+    if (cardEl) cardEl.classList.add("busy");
+    call("rtpSendChaseMail", [r.row, ident(r), savedNoteAuthor(), chaseSubject(r), chaseTemplate(r)], function (res) {
+      if (cardEl) cardEl.classList.remove("busy");
+      if (res && res.needsBridge) {
+        if (onDone) onDone();
+        openBridgeSetup(r, res.currentUrl || "", res.bridgeError || "");
+        return;
+      }
+      applyChaseResult(r, res);
+      toast((res && res.queued ? "Rückfrage eingereiht — Versand von ersatzteile.hemau@autohero.com an " : "Rückfrage automatisch gesendet an ") + (res.to || "rekla@alfah.de") + " · " + rowLabel(r), "ok");
       renderNav();
       render();
       if (S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid) openEntry(r);
@@ -906,7 +980,11 @@
     h += stockBadge(r.stockId) + rBadge(r.rNumber) + partBadge(r.article);
     if (relCount) h += "<button type=\"button\" class=\"q-sib\" data-qact=\"open\" data-u=\"" + esc(r.uid) + "\">+" + relCount + (relCount === 1 ? " weiteres Teil" : " weitere Teile") + "</button>";
     h += "</div><div class=\"q-card-right\">";
-    if (r.chase === "orange") h += "<span class=\"pill t-asked\">Rückfrage gesendet</span>";
+    if (r.chase === "red" && r.askMs && (!r.mailAtMs || r.askMs >= r.mailAtMs)) {
+      h += "<span class=\"pill t-abgelehnt\">Rückfrage ohne Antwort" + (r.askDays != null ? " · " + r.askDays + " Tage" : "") + "</span>";
+    } else if (r.chase === "orange" && r.state !== "nachfrage") {
+      h += "<span class=\"pill t-asked\">Rückfrage gesendet</span>";
+    }
     h += statePill(r);
     if (r.mailAt) h += mailAtHtml(r);
     if (r.daysOpen != null) h += "<span class=\"pill t-none\">" + r.daysOpen + " Tage</span>";
@@ -1003,14 +1081,11 @@
     if (act === "ask") {
       var wasClarify = S.view === "queue" && S.qLane === "clarify";
       call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
-        r.ask = res.ask || r.ask;
-        r.askMs = Date.now();
-        r.chase = res.chase || "orange";
-        if (res.notes) r.notes = res.notes;
-        if (res.notesRaw != null) r.notesRaw = res.notesRaw;
+        applyChaseResult(r, res);
         toast((wasClarify ? "Als beantwortet markiert · " : "Nachfrage markiert · ") + rowLabel(r), "ok");
         renderNav();
         render();
+        focusLastWorked({ smooth: true, pulse: true });
         load(false);
       }, fail);
       return;
@@ -1103,11 +1178,13 @@
       if (counts.system) chips.push({ v: "system", l: "Alfah System (" + counts.system + ")" });
       if (counts.other) chips.push({ v: "other", l: "Label / Sonstige (" + counts.other + ")" });
     } else if (lane === "chase") {
+      var askDueCnt = qb.chase.filter(function (r) { return r.askMs && (!r.mailAtMs || r.askMs >= r.mailAtMs); }).length;
       chips = [
-        { v: "", l: "Fällig · rot (" + qb.chase.length + ")" },
-        { v: "asked", l: "Nachfrage gesendet · orange (" + qb.asked.length + ")" },
-        { v: "all", l: "Alle (" + (qb.chase.length + qb.asked.length) + ")" }
+        { v: "", l: "Fällig · rot (" + qb.chase.length + ")" }
       ];
+      if (askDueCnt) chips.push({ v: "askDue", l: "Rückfrage ≥ 7d ohne Antwort (" + askDueCnt + ")" });
+      chips.push({ v: "asked", l: "Nachfrage gesendet · < 7d (" + qb.asked.length + ")" });
+      chips.push({ v: "all", l: "Alle (" + (qb.chase.length + qb.asked.length) + ")" });
     }
 
     var validSub = chips.some(function (c) { return c.v === S.qSub; });
@@ -1117,6 +1194,7 @@
     var qc = compact(S.qQuery);
     var rows = base.filter(function (r) {
       if (lane === "clarify" && S.qSub && S.qSub !== "done" && r.state !== S.qSub) return false;
+      if (lane === "chase" && S.qSub === "askDue" && !(r.askMs && (!r.mailAtMs || r.askMs >= r.mailAtMs))) return false;
       if (lane === "pruefung" && S.qSub) {
         if (S.qSub === "red" && r.chase !== "red") return false;
         if (S.qSub === "orange" && r.chase !== "orange") return false;
@@ -1476,7 +1554,8 @@
     }
     if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn green\" id=\"qGreen\">Auf Grün setzen</button>";
     if (isAlfah) h += "<button type=\"button\" class=\"btn orange\" id=\"qSendAsk\">Rückfrage senden</button>";
-    if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn ghost\" id=\"qAsk\">Nachfrage markieren</button>";
+    if (isAlfah) h += "<button type=\"button\" class=\"btn ghost\" id=\"qOpenGmail\">In Gmail öffnen</button>";
+    if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn ghost\" id=\"qAsk\">Nur markieren</button>";
     if (isAlfah) h += "<button type=\"button\" class=\"btn ghost\" id=\"qCopyAsk\">Text kopieren</button>";
     if (tab.archive) h += "<button type=\"button\" class=\"btn ghost\" id=\"qRestore\">Zurück nach Alfah</button>";
     h += linksHtml(r);
@@ -1602,17 +1681,24 @@
     if ($("qSendAsk")) $("qSendAsk").onclick = function () {
       var btn = this;
       btn.disabled = true;
-      sendChaseMail(r, null, function () { if (isSameDrawer()) btn.disabled = false; });
+      btn.textContent = "Sende…";
+      sendChaseMail(r, null, function () {
+        if (isSameDrawer()) {
+          btn.disabled = false;
+          btn.textContent = "Rückfrage senden";
+        }
+      });
+    };
+    if ($("qOpenGmail")) $("qOpenGmail").onclick = function () {
+      var btn = this;
+      btn.disabled = true;
+      openChaseManual(r, null, function () { if (isSameDrawer()) btn.disabled = false; });
     };
     if ($("qAsk")) $("qAsk").onclick = function () {
       var btn = this;
       btn.disabled = true;
       call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
-        r.ask = res.ask || r.ask;
-        r.askMs = Date.now();
-        r.chase = res.chase || "orange";
-        if (res.notes) r.notes = res.notes;
-        if (res.notesRaw != null) r.notesRaw = res.notesRaw;
+        applyChaseResult(r, res);
         toast("Nachfrage markiert · " + rowLabel(r), "ok");
         renderNav();
         render();
@@ -1870,8 +1956,16 @@
     if (sa) {
       e.preventDefault();
       e.stopPropagation();
+      if (sa.disabled) return;
       var sRow = S.idx[sa.getAttribute("data-send-ask")];
-      if (sRow) sendChaseMail(sRow, null);
+      if (sRow) {
+        sa.disabled = true;
+        sa.textContent = "Sende…";
+        sendChaseMail(sRow, null, function () {
+          sa.disabled = false;
+          sa.textContent = "Rückfrage";
+        });
+      }
       return;
     }
     var ca = e.target && e.target.closest ? e.target.closest("[data-copy-ask]") : null;

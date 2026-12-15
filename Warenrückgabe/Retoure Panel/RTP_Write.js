@@ -160,6 +160,7 @@ function rtpStatePaintSpec_(stateKey) {
   if (stateKey === "rueckfrage") return { text: "RÜCKFRAGE", bg: "#674ea7", fg: "#ffffff", defaultInfo: "Rückfrage beantworten" };
   if (stateKey === "pruefung") return { text: "IN PRÜFUNG", bg: "#9fc5e8", fg: "#1f2933", defaultInfo: "in Prüfung" };
   if (stateKey === "antwort") return { text: "ANTWORT PRÜFEN", bg: "#c27ba0", fg: "#ffffff", defaultInfo: "neue Antwort lesen" };
+  if (stateKey === "nachfrage") return { text: "NACHFRAGE GESENDET", bg: "#f6b26b", fg: "#1f2933", defaultInfo: "Warten auf Alfah" };
   return null;
 }
 
@@ -707,6 +708,32 @@ function rtpQuickSetState(row, ident, stateKey, infoOpt) {
   });
 }
 
+function rtpApplyNachfrageRow_(sh, cfg, targetRow, author, noteText) {
+  rtpEnsureAlfahCols_(sh);
+  var now = new Date();
+  var stamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy HH:mm");
+  var dayStamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy");
+  var cell = sh.getRange(targetRow, 18);
+  cell.setNumberFormat("@");
+  cell.setValue(stamp);
+  var curStatus = String(sh.getRange(targetRow, 11).getDisplayValue() || "").trim();
+  var curInfo = String(sh.getRange(targetRow, 12).getDisplayValue() || "").trim();
+  var curBg = String(sh.getRange(targetRow, 1).getBackground() || "").trim().toLowerCase();
+  var curState = rtpClassifyAlfah_(curStatus, curInfo, curBg, "alfah");
+  var nextState = curState;
+  var nextInfo = curInfo;
+  if (curState === "offen" || curState === "antwort" || curState === "rueckfrage" || curState === "pruefung" || curState === "sonstige" || curState === "nachfrage") {
+    nextState = "nachfrage";
+    nextInfo = (!curInfo || /^(neue antwort lesen|r[üu]ckfrage beantworten|in pr[üu]fung)$/i.test(curInfo)) ? "Warten auf Alfah" : curInfo;
+    rtpApplyAlfahState_(sh, targetRow, "nachfrage", nextInfo, true);
+    rtpMarkManualLock_(sh, targetRow);
+  }
+  var tone = rtpRefreshAlfahChaseCell_(sh, targetRow);
+  var autoText = String(noteText || "").trim() || ("Rückfrage gesendet am " + dayStamp);
+  var noteRes = rtpAppendNoteLine_(sh, cfg, targetRow, author, autoText, true);
+  return { row: targetRow, ask: stamp, chase: tone, state: nextState, info: nextInfo, notes: noteRes.notes, notesRaw: noteRes.notesRaw };
+}
+
 function rtpMarkNachfrage(row, ident, author, noteText) {
   return rtpRun_(function () {
     var cfg = rtpTabConfig_("alfah");
@@ -714,17 +741,84 @@ function rtpMarkNachfrage(row, ident, author, noteText) {
     var sh = rtpFindSheet_(ss, cfg);
     if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
     var targetRow = rtpLocateRow_(sh, cfg, row, ident);
-    rtpEnsureAlfahCols_(sh);
-    var now = new Date();
-    var stamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy HH:mm");
-    var dayStamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy");
-    var cell = sh.getRange(targetRow, 18);
-    cell.setNumberFormat("@");
-    cell.setValue(stamp);
-    var tone = rtpRefreshAlfahChaseCell_(sh, targetRow);
-    var autoText = String(noteText || "").trim() || ("Rückfrage gesendet am " + dayStamp);
-    var noteRes = rtpAppendNoteLine_(sh, cfg, targetRow, author, autoText, true);
-    return { row: targetRow, ask: stamp, chase: tone, notes: noteRes.notes, notesRaw: noteRes.notesRaw };
+    return rtpApplyNachfrageRow_(sh, cfg, targetRow, author, noteText);
+  });
+}
+
+function rtpNormalizeBridgeUrl_(url) {
+  var clean = String(url || "").trim();
+  return clean.replace(/^https:\/\/script\.google\.com\/a\/macros\/[^/]+\/s\//i, "https://script.google.com/macros/s/");
+}
+
+function rtpSaveMailBridgeUrl(url) {
+  return rtpRun_(function () {
+    var clean = rtpNormalizeBridgeUrl_(url);
+    if (!/^https:\/\/script\.google\.com\/.+\/exec(\?.*)?$/i.test(clean)) {
+      throw new Error("Bitte den gültigen Google Apps Script Web-App-Link (endet auf /exec) eingeben.");
+    }
+    PropertiesService.getScriptProperties().setProperty("rtp_mail_bridge_url", clean);
+    try {
+      var ss = rtpSS_();
+      var existing = ss.createDeveloperMetadataFinder().withKey("rtp_mail_bridge_url").find();
+      for (var i = 0; i < existing.length; i++) existing[i].remove();
+      ss.addDeveloperMetadata("rtp_mail_bridge_url", clean, SpreadsheetApp.DeveloperMetadataVisibility.DOCUMENT);
+    } catch (e) {}
+    return { url: clean };
+  });
+}
+
+function rtpExtractThreadId_(mailUrl) {
+  var u = String(mailUrl || "");
+  var m = u.match(/#(?:all|inbox|sent|search)\/([a-zA-Z0-9_-]{8,})/);
+  if (m) return m[1];
+  try {
+    var dec = decodeURIComponent(u);
+    var m2 = dec.match(/#(?:all|inbox|sent)\/([a-zA-Z0-9_-]{8,})/);
+    return m2 ? m2[1] : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function rtpOutboxSheet_(ss) {
+  var name = "_MailOutbox";
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, 11).setValues([["ID", "Status", "Erstellt", "Gesendet", "Von", "An", "R-Nummer", "Thread-ID", "Betreff", "Text", "Fehler"]]);
+    try { sh.hideSheet(); } catch (err) {}
+  }
+  return sh;
+}
+
+function rtpSendChaseMail(row, ident, author, subject, body) {
+  if (!rtpAllowed_()) return { ok: false, message: "Kein Zugriff." };
+  var cleanBody = String(body || "").trim();
+  if (!cleanBody) return { ok: false, message: "Mail-Text fehlt." };
+  var cleanSub = String(subject || "").trim();
+  return rtpRun_(function () {
+    var cfg = rtpTabConfig_("alfah");
+    var ss = rtpSS_();
+    var sh = rtpFindSheet_(ss, cfg);
+    if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
+    var targetRow = rtpLocateRow_(sh, cfg, row, ident);
+    var rNumber = rtpCanonR_(sh.getRange(targetRow, 3).getDisplayValue());
+    var mailRich = sh.getRange(targetRow, 13).getRichTextValue();
+    var mailFormula = sh.getRange(targetRow, 13).getFormula();
+    var mailUrl = rtpRichLink_(mailRich) || rtpFormulaUrl_(mailFormula);
+    var threadId = rtpExtractThreadId_(mailUrl);
+    var outbox = rtpOutboxSheet_(ss);
+    var id = "M-" + Date.now() + "-" + Math.floor(Math.random() * 10000);
+    var created = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM.yyyy HH:mm");
+    var finalSub = cleanSub || ("Re: " + (rNumber || "Retoure") + " · Nachfrage Retoure");
+    outbox.appendRow([id, "PENDING", created, "", RTP_INBOX, RTP_ALFAH_EMAIL, rNumber, threadId, finalSub, cleanBody, ""]);
+    var updated = rtpApplyNachfrageRow_(sh, cfg, targetRow, author, null);
+    updated.sent = true;
+    updated.queued = true;
+    updated.sentFrom = RTP_INBOX;
+    updated.to = RTP_ALFAH_EMAIL;
+    updated.subject = finalSub;
+    return updated;
   });
 }
 

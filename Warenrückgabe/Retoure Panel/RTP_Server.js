@@ -104,12 +104,21 @@ function rtpNorm_(s) {
     .toLowerCase();
 }
 
-function rtpStampMs_(text) {
-  var m = String(text || "").match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?:\D+(\d{1,2}):(\d{2}))?/);
-  if (!m) return 0;
-  var y = Number(m[3]);
-  if (y < 100) y += 2000;
-  return new Date(y, Number(m[2]) - 1, Number(m[1]), Number(m[4] || 0), Number(m[5] || 0)).getTime();
+function rtpStampMs_(val, text) {
+  if (rtpIsDate_(val)) return val.getTime();
+  var s = String(text != null && text !== "" ? text : (val || "")).trim();
+  if (!s) return 0;
+  var m = s.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})(?:\D+(\d{1,2}):(\d{2}))?/);
+  if (m) {
+    var y = Number(m[3]);
+    if (y < 100) y += 2000;
+    return new Date(y, Number(m[2]) - 1, Number(m[1]), Number(m[4] || 0), Number(m[5] || 0)).getTime();
+  }
+  var iso = s.match(/(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{1,2}):(\d{2}))?/);
+  if (iso) {
+    return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), Number(iso[4] || 0), Number(iso[5] || 0)).getTime();
+  }
+  return 0;
 }
 
 function rtpIsDate_(v) {
@@ -215,6 +224,7 @@ function rtpClassifyAlfah_(status, info, bgHex, tabKey) {
   if (st === "rückfrage" || st === "ruckfrage") return "rueckfrage";
   if (st === "in prüfung" || st === "in prufung") return "pruefung";
   if (st === "antwort prüfen" || st === "antwort prufen") return "antwort";
+  if (st === "nachfrage gesendet") return "nachfrage";
   if (bg === RTP_ALFAH_GREEN) return "bereit";
   if (bg === RTP_ALFAH_ORANGE) return "veranlasst";
   if (bg === RTP_ALFAH_YELLOW || st === "vorbereitet") return "vorbereitet_mail";
@@ -249,6 +259,16 @@ function rtpParseNotes_(raw) {
   return out;
 }
 
+function rtpComputeChase_(state, mailAtMs, askMs, datumMs, nowMs, geliefert, fallbackBg) {
+  if (geliefert || state === "abgelehnt" || state === "storno" || state === "geliefert" || state === "bereit" || state === "vorbereitet_mail") return "";
+  var baseMs = mailAtMs || datumMs;
+  if (!askMs && !baseMs) return fallbackBg === RTP_ALFAH_RED ? "red" : (fallbackBg === RTP_ALFAH_ORANGE ? "orange" : "");
+  var limit = RTP_CHASE_DAYS * 864e5;
+  if (askMs && (!baseMs || askMs >= baseMs)) return nowMs - askMs >= limit ? "red" : "orange";
+  if (baseMs && nowMs - baseMs >= limit) return "red";
+  return "";
+}
+
 function rtpReadAlfahTab_(ss, cfg, todayIdx) {
   var out = {
     key: cfg.key,
@@ -276,6 +296,7 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
   var chaseBgs = width >= 17 ? sh.getRange(3, 17, count, 1).getBackgrounds() : null;
   var richLinks = sh.getRange(3, 13, count, 2).getRichTextValues();
   var formulas = sh.getRange(3, 13, count, 2).getFormulas();
+  var nowMs = Date.now();
   for (var i = 0; i < count; i++) {
     var d = disp[i];
     var orderId = String(d[0] || "").trim();
@@ -305,8 +326,19 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
     var ask = String(d[17] || "").trim();
     var mailText = String(d[18] || "").trim();
     var notesRaw = width >= 20 ? String(d[19] || "").trim() : "";
+    var mailAtMs = rtpStampMs_(vals[i][16], mailAt);
+    var askMs = rtpStampMs_(vals[i][17], ask);
+    var rawState = rtpClassifyAlfah_(status, info, bg, cfg.key);
+    var state = rawState;
+    if (cfg.key === "alfah" && askMs > 0 && (!mailAtMs || askMs >= mailAtMs)) {
+      if (rawState === "offen" || rawState === "antwort" || rawState === "rueckfrage" || rawState === "pruefung" || rawState === "sonstige") {
+        state = "nachfrage";
+        if (!info || /^(neue antwort lesen|r[üu]ckfrage beantworten|in pr[üu]fung)$/i.test(info)) info = "Warten auf Alfah";
+      }
+    }
     var chaseBg = chaseBgs ? String(chaseBgs[i][0] || "").trim().toLowerCase() : "";
-    var chase = chaseBg === RTP_ALFAH_RED ? "red" : (chaseBg === RTP_ALFAH_ORANGE ? "orange" : "");
+    var chase = cfg.key === "alfah" ? rtpComputeChase_(state, mailAtMs, askMs, ms, nowMs, geliefert, chaseBg) : "";
+    var askDays = askMs ? rtpDaysSince_(askMs, todayIdx) : null;
     out.rows.push({
       row: 3 + i,
       tab: cfg.key,
@@ -330,15 +362,16 @@ function rtpReadAlfahTab_(ss, cfg, todayIdx) {
       aussortiert: aussortiert,
       palette: palette,
       bg: bg,
-      state: rtpClassifyAlfah_(status, info, bg, cfg.key),
+      state: state,
       mailAt: mailAt,
-      mailAtMs: rtpStampMs_(mailAt),
+      mailAtMs: mailAtMs,
       ask: ask,
-      askMs: rtpStampMs_(ask),
+      askMs: askMs,
+      askDays: askDays,
       mailText: mailText,
       notesRaw: notesRaw,
       notes: rtpParseNotes_(notesRaw),
-      chase: cfg.key === "alfah" ? chase : "",
+      chase: chase,
       datumMs: ms,
       daysOpen: rtpDaysSince_(ms, todayIdx)
     });
@@ -415,6 +448,24 @@ function rtpReadSupplierTab_(ss, cfg, todayIdx) {
   return out;
 }
 
+function rtpGetMailBridgeUrl_(ss) {
+  var cfgUrl = String(typeof RTP_MAIL_BRIDGE_URL !== "undefined" ? RTP_MAIL_BRIDGE_URL : "").trim();
+  if (cfgUrl) return cfgUrl;
+  try {
+    var propUrl = String(PropertiesService.getScriptProperties().getProperty("rtp_mail_bridge_url") || "").trim();
+    if (propUrl) return propUrl;
+  } catch (e1) {}
+  try {
+    var book = ss || rtpSS_();
+    var meta = book.createDeveloperMetadataFinder().withKey("rtp_mail_bridge_url").find();
+    if (meta && meta.length) {
+      var mUrl = String(meta[meta.length - 1].getValue() || "").trim();
+      if (mUrl) return mUrl;
+    }
+  } catch (e2) {}
+  return "";
+}
+
 function getPanelData() {
   if (!rtpAllowed_()) return { ok: false, message: "Kein Zugriff." };
   try {
@@ -450,6 +501,7 @@ function getPanelData() {
       effectiveUser: rtpEffectiveUser_(),
       inbox: RTP_INBOX,
       alfahEmail: RTP_ALFAH_EMAIL,
+      hasMailBridge: !!rtpGetMailBridgeUrl_(ss),
       loadedAt: Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy HH:mm"),
       loadedClock: Utilities.formatDate(now, RTP_TZ, "HH:mm:ss"),
       sheetUrl: ss.getUrl(),
