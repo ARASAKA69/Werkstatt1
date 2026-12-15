@@ -14,6 +14,10 @@
     writeSeq: 0,
     fromCache: false,
     lastDataSig: "",
+    renderedView: "",
+    lastWorkedUid: "",
+    lastWorkedKey: "",
+    pendingReturnFocus: false,
     idx: {}
   };
 
@@ -210,6 +214,7 @@
     var h = "";
     if (r.mailUrl) h += "<a class=\"ext-pill mail\" href=\"" + esc(r.mailUrl) + "\" target=\"_blank\" rel=\"noopener\">Mail</a>";
     if (r.searchUrl) h += "<a class=\"ext-pill\" href=\"" + esc(r.searchUrl) + "\" target=\"_blank\" rel=\"noopener\">Suche</a>";
+    if (withAsk && r.tab === "alfah") h += "<button type=\"button\" class=\"ext-pill send-ask\" data-send-ask=\"" + esc(r.uid) + "\" title=\"Rückfrage-Mail an rekla@alfah.de öffnen & notieren\">Rückfrage</button>";
     if (withAsk && r.kind === "alfah") h += "<button type=\"button\" class=\"ext-pill ask\" data-copy-ask=\"" + esc(r.uid) + "\" title=\"Nachfrage-Text kopieren\">Text</button>";
     return h ? "<span class=\"ext-links\">" + h + "</span>" : "";
   }
@@ -240,7 +245,8 @@
     var h = "<div class=\"q-notes\">";
     if (list.length > 3) h += "<div class=\"q-note-more\">+" + (list.length - 3) + " ältere Team-Notizen (in Details sichtbar)</div>";
     show.forEach(function (n) {
-      h += "<div class=\"q-note-badge\">" +
+      var autoCls = /^rückfrage gesendet/i.test(n.text || "") ? " auto-ask" : "";
+      h += "<div class=\"q-note-badge" + autoCls + "\">" +
         "<span class=\"q-note-author\">" + esc(n.by || "Team") + "</span>" +
         "<span class=\"q-note-txt\">" + esc(n.text) + "</span>" +
         (n.at ? "<span class=\"q-note-at\">" + esc(n.at) + "</span>" : "") +
@@ -316,7 +322,7 @@
     });
     h += "</tr></thead><tbody>";
     rows.forEach(function (r) {
-      h += "<tr class=\"st-" + esc(r.state) + "\" data-u=\"" + esc(r.uid) + "\">";
+      h += "<tr class=\"st-" + esc(r.state) + (r.chase === "orange" ? " is-asked" : "") + (isLastWorked(r) ? " last-worked" : "") + "\" data-u=\"" + esc(r.uid) + "\" data-wk=\"" + esc(workKey(r)) + "\">";
       cols.forEach(function (c) {
         var cls = [];
         if (c.cls) cls.push(c.cls);
@@ -625,13 +631,81 @@
     $("view").scrollTop = 0;
   }
 
+  function workKey(r) {
+    if (!r) return "";
+    return [r.tab || "", r.rNumber || "", r.stockId || "", r.article || "", r.orderId || ""].join("|");
+  }
+
+  function isLastWorked(r) {
+    if (!r) return false;
+    if (S.lastWorkedUid && r.uid === S.lastWorkedUid) return true;
+    if (S.lastWorkedKey && workKey(r) === S.lastWorkedKey) return true;
+    return false;
+  }
+
+  function markLastWorked(r, pendingReturn) {
+    if (!r) return;
+    S.lastWorkedUid = r.uid || "";
+    S.lastWorkedKey = workKey(r);
+    if (pendingReturn) S.pendingReturnFocus = true;
+  }
+
+  function findLastWorkedEl() {
+    var root = $("view");
+    if (!root) return null;
+    if (S.lastWorkedUid) {
+      var byUid = root.querySelector("tbody tr[data-u=\"" + S.lastWorkedUid + "\"], .q-card[data-qu=\"" + S.lastWorkedUid + "\"]");
+      if (byUid) return byUid;
+    }
+    if (S.lastWorkedKey) {
+      var nodes = root.querySelectorAll("[data-wk]");
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute("data-wk") === S.lastWorkedKey) return nodes[i];
+      }
+    }
+    return root.querySelector(".last-worked");
+  }
+
+  function focusLastWorked(opts) {
+    opts = opts || {};
+    var el = findLastWorkedEl();
+    if (!el) return;
+    var prev = $("view").querySelectorAll(".last-worked");
+    for (var i = 0; i < prev.length; i++) {
+      if (prev[i] !== el) prev[i].classList.remove("last-worked", "just-worked");
+    }
+    el.classList.add("last-worked");
+    var scrollHost = el.closest ? (el.closest(".table-wrap") || $("view")) : $("view");
+    var needScroll = !!opts.alwaysScroll;
+    if (!needScroll && scrollHost) {
+      var hr = scrollHost.getBoundingClientRect();
+      var er = el.getBoundingClientRect();
+      if (er.top < hr.top + 48 || er.bottom > hr.bottom - 36) needScroll = true;
+    }
+    if (needScroll) {
+      try { el.scrollIntoView({ behavior: opts.smooth ? "smooth" : "auto", block: "center", inline: "nearest" }); }
+      catch (e) { try { el.scrollIntoView(true); } catch (e2) {} }
+    }
+    if (opts.pulse) {
+      el.classList.remove("just-worked");
+      void el.offsetWidth;
+      el.classList.add("just-worked");
+      clearTimeout(el._workTimer);
+      el._workTimer = setTimeout(function () { el.classList.remove("just-worked"); }, 2700);
+    }
+  }
+
   function render() {
     if (!S.data) return;
-    if (S.view === "overview") return renderOverview();
-    if (S.view === "queue") return renderQueue();
-    if (S.view === "all") return renderAll();
-    if (S.view.indexOf("tab:") === 0) return renderTab(S.view.slice(4));
-    go("overview");
+    var sameView = S.renderedView === S.view;
+    var st = sameView ? captureUi() : null;
+    S.renderedView = S.view;
+    if (S.view === "overview") renderOverview();
+    else if (S.view === "queue") renderQueue();
+    else if (S.view === "all") renderAll();
+    else if (S.view.indexOf("tab:") === 0) renderTab(S.view.slice(4));
+    else { go("overview"); return; }
+    if (st) restoreUi(st);
   }
 
   function kpi(label, value, sub, action, tone) {
@@ -763,6 +837,56 @@
     return "Hallo Alfah-Team,\n\nwir möchten kurz nach dem aktuellen Stand der Retoure " + ref + " fragen.\n\nVielen Dank und freundliche Grüße";
   }
 
+  function chaseSubject(r) {
+    var ref = r.rNumber || r.stockId || "Retoure";
+    var extra = [r.article, r.name].filter(Boolean).join(" · ");
+    if (extra.length > 60) extra = extra.slice(0, 60);
+    return "Re: " + ref + " · Nachfrage Retoure" + (extra ? " (" + extra + ")" : "");
+  }
+
+  function chaseComposeUrl(r) {
+    var inbox = (S.data && S.data.inbox) || "ersatzteile.hemau@autohero.com";
+    var to = (S.data && S.data.alfahEmail) || "rekla@alfah.de";
+    var target = "https://mail.google.com/mail/u/0/?authuser=" + encodeURIComponent(inbox) +
+      "&view=cm&fs=1&to=" + encodeURIComponent(to) +
+      "&su=" + encodeURIComponent(chaseSubject(r)) +
+      "&body=" + encodeURIComponent(chaseTemplate(r));
+    return "https://accounts.google.com/AccountChooser?Email=" + encodeURIComponent(inbox) + "&continue=" + encodeURIComponent(target);
+  }
+
+  function sendChaseMail(r, cardEl, onDone) {
+    if (!r) return;
+    markLastWorked(r, true);
+    window.open(chaseComposeUrl(r), "_blank", "noopener");
+    copyText(chaseTemplate(r));
+    if (r.tab !== "alfah") {
+      toast("Rückfrage-Mail an rekla@alfah.de geöffnet · " + rowLabel(r), "ok");
+      focusLastWorked({ smooth: true, pulse: true });
+      if (onDone) onDone();
+      return;
+    }
+    var entryUid = r.uid;
+    if (cardEl) cardEl.classList.add("busy");
+    call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
+      if (cardEl) cardEl.classList.remove("busy");
+      r.ask = res.ask || r.ask;
+      r.askMs = Date.now();
+      r.chase = res.chase || "orange";
+      if (res.notes) r.notes = res.notes;
+      if (res.notesRaw != null) r.notesRaw = res.notesRaw;
+      toast("Rückfrage-Mail geöffnet & notiert · " + rowLabel(r), "ok");
+      renderNav();
+      render();
+      if (S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid) openEntry(r);
+      else focusLastWorked({ smooth: true, pulse: true });
+      if (onDone) onDone();
+      load(false);
+    }, function () {
+      if (cardEl) cardEl.classList.remove("busy");
+      if (onDone) onDone();
+    });
+  }
+
   function removeRowLocal(r) {
     var t = S.data && S.data.tabs[r.tab];
     if (!t || !t.rows) return;
@@ -773,13 +897,16 @@
   function queueCardHtml(r, lane) {
     var relCount = relatedRows(r).length;
     var cls = ["q-card", "st-" + r.state];
+    if (r.chase === "orange") cls.push("is-asked");
+    if (isLastWorked(r)) cls.push("last-worked");
     if (lane === "chase" && r.chase === "red") cls.push("chase-red");
     if (lane === "chase" && r.chase === "orange") cls.push("chase-orange");
-    var h = "<article class=\"" + cls.join(" ") + "\" data-qu=\"" + esc(r.uid) + "\">";
+    var h = "<article class=\"" + cls.join(" ") + "\" data-qu=\"" + esc(r.uid) + "\" data-wk=\"" + esc(workKey(r)) + "\">";
     h += "<div class=\"q-card-head\"><div class=\"q-card-ids\">";
     h += stockBadge(r.stockId) + rBadge(r.rNumber) + partBadge(r.article);
     if (relCount) h += "<button type=\"button\" class=\"q-sib\" data-qact=\"open\" data-u=\"" + esc(r.uid) + "\">+" + relCount + (relCount === 1 ? " weiteres Teil" : " weitere Teile") + "</button>";
     h += "</div><div class=\"q-card-right\">";
+    if (r.chase === "orange") h += "<span class=\"pill t-asked\">Rückfrage gesendet</span>";
     h += statePill(r);
     if (r.mailAt) h += mailAtHtml(r);
     if (r.daysOpen != null) h += "<span class=\"pill t-none\">" + r.daysOpen + " Tage</span>";
@@ -811,13 +938,15 @@
 
     h += "<div class=\"q-card-foot\"><div class=\"q-actions\">";
     if (lane === "clarify") {
-      if (!isClarifyAnswered(r)) h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Beantwortet ✓</button>";
+      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"sendAsk\" data-u=\"" + esc(r.uid) + "\">Rückfrage senden</button>";
+      if (!isClarifyAnswered(r)) h += "<button type=\"button\" class=\"q-btn\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Beantwortet ✓</button>";
       h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
       h += "<button type=\"button\" class=\"q-btn cyan\" data-qact=\"pruefung\" data-u=\"" + esc(r.uid) + "\">In Prüfung</button>";
       h += "<button type=\"button\" class=\"q-btn red\" data-qact=\"abgelehnt\" data-u=\"" + esc(r.uid) + "\">Abgelehnt</button>";
     } else if (lane === "pruefung") {
+      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"sendAsk\" data-u=\"" + esc(r.uid) + "\">Rückfrage senden</button>";
       h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
-      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nachfrage markieren</button>";
+      h += "<button type=\"button\" class=\"q-btn\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nur markieren</button>";
       h += "<button type=\"button\" class=\"q-btn red\" data-qact=\"abgelehnt\" data-u=\"" + esc(r.uid) + "\">Abgelehnt</button>";
     } else if (lane === "pack") {
       h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"vorb\" data-u=\"" + esc(r.uid) + "\">Vorbereitet ✓</button>";
@@ -826,11 +955,13 @@
       if (r.state !== "bereit") h += "<button type=\"button\" class=\"q-btn cyan\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
       h += "<button type=\"button\" class=\"q-btn\" data-qact=\"unvorb\" data-u=\"" + esc(r.uid) + "\">Vorb. entfernen</button>";
     } else if (lane === "chase") {
-      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nachfrage markieren</button>";
+      h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"sendAsk\" data-u=\"" + esc(r.uid) + "\">Rückfrage senden</button>";
+      h += "<button type=\"button\" class=\"q-btn\" data-qact=\"ask\" data-u=\"" + esc(r.uid) + "\">Nur markieren</button>";
       if (r.state !== "bereit") h += "<button type=\"button\" class=\"q-btn green\" data-qact=\"green\" data-u=\"" + esc(r.uid) + "\">Auf Grün</button>";
     }
     h += "</div><div class=\"q-actions\">";
-    h += "<button type=\"button\" class=\"q-btn\" data-qact=\"copyAsk\" data-u=\"" + esc(r.uid) + "\">Nachfrage-Text</button>";
+    if (lane === "pack" || lane === "ship") h += "<button type=\"button\" class=\"q-btn orange\" data-qact=\"sendAsk\" data-u=\"" + esc(r.uid) + "\">Rückfrage senden</button>";
+    h += "<button type=\"button\" class=\"q-btn\" data-qact=\"copyAsk\" data-u=\"" + esc(r.uid) + "\">Text kopieren</button>";
     h += linksHtml(r);
     h += "<button type=\"button\" class=\"q-btn\" data-qact=\"open\" data-u=\"" + esc(r.uid) + "\">Details</button>";
     h += "</div></div></article>";
@@ -841,6 +972,8 @@
     var r = S.idx[uid];
     if (!r) return;
     if (act === "open") return openEntry(r);
+    if (act === "sendAsk") return sendChaseMail(r, cardEl);
+    markLastWorked(r, false);
     if (act === "copyAsk") {
       if (copyText(chaseTemplate(r))) toast("Nachfrage-Text kopiert · " + rowLabel(r), "ok");
       else toast("Kopieren nicht möglich", "err");
@@ -869,10 +1002,12 @@
     }
     if (act === "ask") {
       var wasClarify = S.view === "queue" && S.qLane === "clarify";
-      call("rtpMarkNachfrage", [r.row, ident(r)], function (res) {
+      call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
         r.ask = res.ask || r.ask;
         r.askMs = Date.now();
         r.chase = res.chase || "orange";
+        if (res.notes) r.notes = res.notes;
+        if (res.notesRaw != null) r.notesRaw = res.notesRaw;
         toast((wasClarify ? "Als beantwortet markiert · " : "Nachfrage markiert · ") + rowLabel(r), "ok");
         renderNav();
         render();
@@ -1072,7 +1207,7 @@
     var cards = $("view").querySelectorAll(".q-card[data-qu]");
     for (var m = 0; m < cards.length; m++) {
       cards[m].onclick = function (e) {
-        if (e.target && e.target.closest && e.target.closest("a,button,input,select,textarea,[data-copy],[data-chk],[data-qact],[data-copy-ask]")) return;
+        if (e.target && e.target.closest && e.target.closest("a,button,input,select,textarea,[data-copy],[data-chk],[data-qact],[data-copy-ask],[data-send-ask]")) return;
         var sel = window.getSelection ? String(window.getSelection()) : "";
         if (sel && sel.trim()) return;
         var row = S.idx[this.getAttribute("data-qu")];
@@ -1203,9 +1338,11 @@
     growAll($("drawerBody"));
   }
   function closeDrawer() {
+    var wasEntry = S.drawer && S.drawer.type === "entry";
     S.drawer = null;
     $("drawer").classList.add("hidden");
     $("drawerBack").classList.add("hidden");
+    if (wasEntry) focusLastWorked({ smooth: true, pulse: true });
   }
 
   function autoGrow(el) {
@@ -1286,7 +1423,8 @@
       return;
     }
     host.innerHTML = list.map(function (n, idx) {
-      return "<div class=\"note-card\">" +
+      var autoCls = /^rückfrage gesendet/i.test(n.text || "") ? " auto-ask" : "";
+      return "<div class=\"note-card" + autoCls + "\">" +
         "<div class=\"note-card-main\">" +
           "<div class=\"note-card-top\">" +
             "<span class=\"q-note-author\">" + esc(n.by || "Team") + "</span>" +
@@ -1321,6 +1459,7 @@
     var tab = S.data.tabs[r.tab];
     var entryUid = r.uid;
     var isSameDrawer = function () { return S.drawer && S.drawer.type === "entry" && S.drawer.uid === entryUid; };
+    markLastWorked(r, false);
     S.drawer = { type: "entry", uid: entryUid };
     var isAlfah = r.kind === "alfah";
     var title = (r.stockId ? stockBadge(r.stockId, "lg") : "") + (r.rNumber ? rBadge(r.rNumber, "lg") : "") + tabPill(r.tab);
@@ -1336,8 +1475,9 @@
       h += "<span class=\"quick-chk" + (r.geliefert ? " on" : "") + "\">" + chkBtn(r, "geliefert") + " Geliefert</span>";
     }
     if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn green\" id=\"qGreen\">Auf Grün setzen</button>";
+    if (isAlfah) h += "<button type=\"button\" class=\"btn orange\" id=\"qSendAsk\">Rückfrage senden</button>";
     if (r.tab === "alfah" && r.state !== "bereit") h += "<button type=\"button\" class=\"btn ghost\" id=\"qAsk\">Nachfrage markieren</button>";
-    if (isAlfah) h += "<button type=\"button\" class=\"btn ghost\" id=\"qCopyAsk\">Nachfrage-Text</button>";
+    if (isAlfah) h += "<button type=\"button\" class=\"btn ghost\" id=\"qCopyAsk\">Text kopieren</button>";
     if (tab.archive) h += "<button type=\"button\" class=\"btn ghost\" id=\"qRestore\">Zurück nach Alfah</button>";
     h += linksHtml(r);
     h += "</div>";
@@ -1459,13 +1599,20 @@
         load(false);
       }, function () { btn.disabled = false; });
     };
+    if ($("qSendAsk")) $("qSendAsk").onclick = function () {
+      var btn = this;
+      btn.disabled = true;
+      sendChaseMail(r, null, function () { if (isSameDrawer()) btn.disabled = false; });
+    };
     if ($("qAsk")) $("qAsk").onclick = function () {
       var btn = this;
       btn.disabled = true;
-      call("rtpMarkNachfrage", [r.row, ident(r)], function (res) {
+      call("rtpMarkNachfrage", [r.row, ident(r), savedNoteAuthor(), null], function (res) {
         r.ask = res.ask || r.ask;
         r.askMs = Date.now();
         r.chase = res.chase || "orange";
+        if (res.notes) r.notes = res.notes;
+        if (res.notesRaw != null) r.notesRaw = res.notesRaw;
         toast("Nachfrage markiert · " + rowLabel(r), "ok");
         renderNav();
         render();
@@ -1646,6 +1793,7 @@
     var r = S.idx[btn.getAttribute("data-u")];
     var field = btn.getAttribute("data-chk");
     if (!r || btn.classList.contains("busy")) return;
+    markLastWorked(r, false);
     var next = !r[field];
     r[field] = next;
     setChkUi(r.uid, field, next, true);
@@ -1709,6 +1857,23 @@
       toggleChk(c);
       return;
     }
+    var ext = e.target && e.target.closest ? e.target.closest("a.ext-pill") : null;
+    if (ext) {
+      var hostEl = ext.closest ? ext.closest("tr[data-u], .q-card[data-qu]") : null;
+      if (hostEl) {
+        var hostRow = S.idx[hostEl.getAttribute("data-u") || hostEl.getAttribute("data-qu")];
+        if (hostRow) markLastWorked(hostRow, true);
+      }
+      return;
+    }
+    var sa = e.target && e.target.closest ? e.target.closest("[data-send-ask]") : null;
+    if (sa) {
+      e.preventDefault();
+      e.stopPropagation();
+      var sRow = S.idx[sa.getAttribute("data-send-ask")];
+      if (sRow) sendChaseMail(sRow, null);
+      return;
+    }
     var ca = e.target && e.target.closest ? e.target.closest("[data-copy-ask]") : null;
     if (ca) {
       e.preventDefault();
@@ -1754,9 +1919,18 @@
     if (document.hidden) return;
     load(false);
   }, AUTO_MS);
+  var handleReturnFocus = function () {
+    if (document.hidden) return;
+    if (S.pendingReturnFocus && !S.drawer) {
+      S.pendingReturnFocus = false;
+      setTimeout(function () { focusLastWorked({ smooth: true, pulse: true, alwaysScroll: true }); }, 90);
+    }
+  };
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden && Date.now() - (S.lastLoad || 0) > AUTO_MS) load(false);
+    handleReturnFocus();
   });
+  window.addEventListener("focus", handleReturnFocus);
 
   var cached = readCache();
   if (cached && cached.ok) {

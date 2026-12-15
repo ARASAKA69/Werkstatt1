@@ -448,6 +448,8 @@ function getPanelData() {
       user: rtpUser_(),
       defaultWho: defWho,
       effectiveUser: rtpEffectiveUser_(),
+      inbox: RTP_INBOX,
+      alfahEmail: RTP_ALFAH_EMAIL,
       loadedAt: Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy HH:mm"),
       loadedClock: Utilities.formatDate(now, RTP_TZ, "HH:mm:ss"),
       sheetUrl: ss.getUrl(),

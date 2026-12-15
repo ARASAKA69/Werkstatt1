@@ -707,7 +707,7 @@ function rtpQuickSetState(row, ident, stateKey, infoOpt) {
   });
 }
 
-function rtpMarkNachfrage(row, ident) {
+function rtpMarkNachfrage(row, ident, author, noteText) {
   return rtpRun_(function () {
     var cfg = rtpTabConfig_("alfah");
     var ss = rtpSS_();
@@ -715,12 +715,16 @@ function rtpMarkNachfrage(row, ident) {
     if (!sh) throw new Error("Tabellenblatt Alfah fehlt.");
     var targetRow = rtpLocateRow_(sh, cfg, row, ident);
     rtpEnsureAlfahCols_(sh);
-    var stamp = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM.yyyy HH:mm");
+    var now = new Date();
+    var stamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy HH:mm");
+    var dayStamp = Utilities.formatDate(now, RTP_TZ, "dd.MM.yyyy");
     var cell = sh.getRange(targetRow, 18);
     cell.setNumberFormat("@");
     cell.setValue(stamp);
     var tone = rtpRefreshAlfahChaseCell_(sh, targetRow);
-    return { row: targetRow, ask: stamp, chase: tone };
+    var autoText = String(noteText || "").trim() || ("Rückfrage gesendet am " + dayStamp);
+    var noteRes = rtpAppendNoteLine_(sh, cfg, targetRow, author, autoText, true);
+    return { row: targetRow, ask: stamp, chase: tone, notes: noteRes.notes, notesRaw: noteRes.notesRaw };
   });
 }
 
@@ -831,37 +835,44 @@ function rtpEnsureNoteCol_(sh, cfg) {
   return col;
 }
 
+function rtpAppendNoteLine_(sh, cfg, targetRow, author, text, dedupeSameDay) {
+  var cleanText = String(text == null ? "" : text).replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleanText) throw new Error("Bitte einen Text eingeben.");
+  if (cleanText.length > 400) cleanText = cleanText.substring(0, 400);
+  var cleanAuthor = String(author == null ? "" : author).replace(/[:\r\n·]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleanAuthor) cleanAuthor = rtpDefaultWho_() || "Team";
+  if (cleanAuthor.length > 32) cleanAuthor = cleanAuthor.substring(0, 32);
+  var col = rtpEnsureNoteCol_(sh, cfg);
+  var cell = sh.getRange(targetRow, col);
+  var curRaw = String(cell.getDisplayValue() || "").trim();
+  var stamp = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM. HH:mm");
+  var entry = stamp + " · " + cleanAuthor + ": " + cleanText;
+  var lines = curRaw ? curRaw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean) : [];
+  var tail = lines.length ? lines[lines.length - 1] : "";
+  var dup = dedupeSameDay && tail && tail.indexOf("· " + cleanAuthor + ": " + cleanText) >= 0;
+  if (!dup) lines.push(entry);
+  var nextRaw = lines.join("\n");
+  if (nextRaw.charAt(0) === "=") nextRaw = "'" + nextRaw;
+  cell.setNumberFormat("@");
+  cell.setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
+  cell.setHorizontalAlignment("left");
+  cell.setVerticalAlignment("middle");
+  cell.setFontFamily("Arial");
+  cell.setFontSize(RTP_FONT);
+  cell.setValue(nextRaw);
+  return { notes: rtpParseNotes_(nextRaw), notesRaw: nextRaw };
+}
+
 function rtpAddNote(tabKey, row, ident, author, text) {
   return rtpRun_(function () {
     var cfg = rtpTabConfig_(tabKey);
     if (!cfg) throw new Error("Unbekannter Tab: " + tabKey);
-    var cleanText = String(text == null ? "" : text).replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
-    if (!cleanText) throw new Error("Bitte einen Text eingeben.");
-    if (cleanText.length > 400) cleanText = cleanText.substring(0, 400);
-    var cleanAuthor = String(author == null ? "" : author).replace(/[:\r\n·]+/g, " ").replace(/\s+/g, " ").trim();
-    if (!cleanAuthor) cleanAuthor = rtpDefaultWho_() || "Team";
-    if (cleanAuthor.length > 32) cleanAuthor = cleanAuthor.substring(0, 32);
     var ss = rtpSS_();
     var sh = rtpFindSheet_(ss, cfg);
     if (!sh) throw new Error("Tabellenblatt " + cfg.sheet + " fehlt.");
     var targetRow = rtpLocateRow_(sh, cfg, row, ident);
-    var col = rtpEnsureNoteCol_(sh, cfg);
-    var cell = sh.getRange(targetRow, col);
-    var curRaw = String(cell.getDisplayValue() || "").trim();
-    var stamp = Utilities.formatDate(new Date(), RTP_TZ, "dd.MM. HH:mm");
-    var entry = stamp + " · " + cleanAuthor + ": " + cleanText;
-    var lines = curRaw ? curRaw.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean) : [];
-    lines.push(entry);
-    var nextRaw = lines.join("\n");
-    if (nextRaw.charAt(0) === "=") nextRaw = "'" + nextRaw;
-    cell.setNumberFormat("@");
-    cell.setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
-    cell.setHorizontalAlignment("left");
-    cell.setVerticalAlignment("middle");
-    cell.setFontFamily("Arial");
-    cell.setFontSize(RTP_FONT);
-    cell.setValue(nextRaw);
-    return { row: targetRow, notes: rtpParseNotes_(nextRaw), notesRaw: nextRaw };
+    var noteRes = rtpAppendNoteLine_(sh, cfg, targetRow, author, text, false);
+    return { row: targetRow, notes: noteRes.notes, notesRaw: noteRes.notesRaw };
   });
 }
 
