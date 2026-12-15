@@ -808,11 +808,11 @@
             var btn = buttons[i];
             if (!isVisible(btn) || isDisabled(btn)) continue;
             var meta = buttonMeta(btn);
-            if (!/\b(weiterleiten|submit)\b/i.test(meta)) continue;
-            if (/nicht weiterleiten|abbrechen|cancel/i.test(meta)) continue;
+            if (!/\b(Weiterleiten|submit)\b/i.test(meta)) continue;
+            if (/nicht Weiterleiten|abbrechen|cancel/i.test(meta)) continue;
             var r = btn.getBoundingClientRect();
             var score = 60;
-            if (/^weiterleiten$/i.test(textOf(btn))) score += 20;
+            if (/^Weiterleiten$/i.test(textOf(btn))) score += 20;
             if (r.top < 220) score += 40;
             if (r.left > window.innerWidth * 0.5) score += 20;
             if (btn.tagName === 'BUTTON') score += 15;
