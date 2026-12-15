@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Oracle Bestell Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0
+// @version      1.0.4
 // @description  Automatisiert Oracle Einkaufslisten-Suche, Warenkorb, Beschreibung/Begründung, Weiterleiten und POR-2011254 Reload-Retry
 // @author       ARASAKA
 // @match        *://*.oraclecloud.com/fscmUI/redwood/procurement/*
@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0.0';
+    var BOT_VERSION = '1.0.4';
     var HUD_ID = 'orc-bestell-bot';
     var STYLE_ID = 'orc-bestell-style';
     var RUN_KEY = 'orc_bestell_run_state';
@@ -33,7 +33,7 @@
 
     var busy = false;
     var abortMission = false;
-    var currentMessage = 'Produkt, Beschreibung & Begründung eingeben und starten.';
+    var currentMessage = 'Einkaufsliste, Beschreibung & Begründung eingeben und starten.';
     var currentTone = 'neutral';
     var currentStepText = '';
     var lastUrl = location.href;
@@ -117,7 +117,6 @@
         var data = loadJson(FORM_KEY, {});
         return {
             product: String(data.product || ''),
-            qty: normalizeQty(data.qty),
             beschreibung: String(data.beschreibung || ''),
             begruendung: String(data.begruendung || '')
         };
@@ -126,15 +125,9 @@
     function saveForm(form) {
         saveJson(FORM_KEY, {
             product: String(form.product || ''),
-            qty: normalizeQty(form.qty),
             beschreibung: String(form.beschreibung || ''),
             begruendung: String(form.begruendung || '')
         });
-    }
-
-    function normalizeQty(val) {
-        var n = parseInt(String(val == null ? '1' : val).replace(/[^\d]/g, ''), 10);
-        return isFinite(n) && n > 0 ? n : 1;
     }
 
     function loadCount() {
@@ -172,7 +165,24 @@
         if (!el) return '';
         var direct = normSpace(el.innerText || el.textContent || '');
         if (direct) return direct;
-        if (el.shadowRoot) return normSpace(deepVisibleText(el.shadowRoot));
+        if (el.shadowRoot) {
+            var shText = normSpace(deepVisibleText(el.shadowRoot));
+            if (shText) return shText;
+        }
+        if (el.querySelectorAll) {
+            var slots = el.querySelectorAll('slot');
+            if (slots.length) {
+                var slotParts = [];
+                for (var i = 0; i < slots.length; i++) {
+                    var assigned = slots[i].assignedNodes ? slots[i].assignedNodes({ flatten: true }) : [];
+                    for (var j = 0; j < assigned.length; j++) {
+                        var st = normSpace(assigned[j].textContent || '');
+                        if (st) slotParts.push(st);
+                    }
+                }
+                if (slotParts.length) return normSpace(slotParts.join(' '));
+            }
+        }
         return '';
     }
 
@@ -196,14 +206,21 @@
             if (s && parts.indexOf(s) === -1) parts.push(s);
         }
         push(textOf(btn));
-        var chain = getHostChain(btn, 4);
+        var chain = getHostChain(btn, 6);
         for (var i = 0; i < chain.length; i++) {
             var n = chain[i];
-            if (!n || !n.getAttribute) continue;
-            push(n.getAttribute('aria-label'));
-            push(n.getAttribute('title'));
-            push(n.getAttribute('label'));
-            if (i > 0 && n.tagName && !/^OJ-(C-)?BUTTON$/i.test(n.tagName)) break;
+            if (!n) continue;
+            if (typeof n.label === 'string') push(n.label);
+            if (n.getAttribute) {
+                push(n.getAttribute('aria-label'));
+                push(n.getAttribute('title'));
+                push(n.getAttribute('label'));
+                push(n.getAttribute('data-oj-label'));
+            }
+            if (i > 0 && n.tagName && /^OJ-(C-|SP-)?BUTTON$/i.test(n.tagName)) {
+                push(textOf(n));
+            }
+            if (i > 0 && n.tagName && !/^OJ-(C-|SP-)?BUTTON$/i.test(n.tagName) && !/^DIV|SPAN$/i.test(n.tagName)) break;
         }
         return parts.join(' ');
     }
@@ -266,10 +283,12 @@
     function deepQueryAll(selector, root) {
         var out = [];
         var seen = new Set();
+        var visitedContainers = new Set();
         var start = root || document;
 
         function visit(container) {
-            if (!container || !container.querySelectorAll) return;
+            if (!container || !container.querySelectorAll || visitedContainers.has(container)) return;
+            visitedContainers.add(container);
             var matches;
             try {
                 matches = container.querySelectorAll(selector);
@@ -288,6 +307,11 @@
                 var node = all[j];
                 if (node.id === HUD_ID) continue;
                 if (node.shadowRoot) visit(node.shadowRoot);
+                if (node.tagName === 'IFRAME') {
+                    try {
+                        if (node.contentDocument) visit(node.contentDocument);
+                    } catch (e2) {}
+                }
             }
         }
 
@@ -310,11 +334,10 @@
                     var t = normSpace(child.nodeValue);
                     if (t) chunks.push(t);
                 } else if (child.nodeType === 1) {
-                    if (child.id === HUD_ID) continue;
+                    if (child.id === HUD_ID || child.hidden) continue;
                     var tag = child.tagName;
-                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
-                    var st = window.getComputedStyle(child);
-                    if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'SVG') continue;
+                    if (child.style && (child.style.display === 'none' || child.style.visibility === 'hidden')) continue;
                     if (child.shadowRoot) walk(child.shadowRoot);
                     walk(child);
                 }
@@ -323,6 +346,21 @@
 
         walk(start);
         return chunks.join(' ');
+    }
+
+    function fastPageText() {
+        var light = document.body ? normSpace(document.body.innerText || '') : '';
+        var shadowParts = [];
+        var all = document.querySelectorAll('*');
+        for (var i = 0; i < all.length; i++) {
+            var n = all[i];
+            if (n.id === HUD_ID) continue;
+            if (n.shadowRoot) {
+                var st = deepVisibleText(n.shadowRoot);
+                if (st) shadowParts.push(st);
+            }
+        }
+        return shadowParts.length ? light + ' ' + shadowParts.join(' ') : light;
     }
 
     function isVisible(el) {
@@ -336,14 +374,45 @@
 
     function isDisabled(el) {
         if (!el) return true;
-        var chain = getHostChain(el, 5);
+        var chain = getHostChain(el, 4);
         for (var i = 0; i < chain.length; i++) {
             var n = chain[i];
+            if (i > 0 && n.tagName && !/^OJ-(C-)?(BUTTON|INPUT|TEXT-AREA|SELECT)/i.test(n.tagName)) break;
             if (n.disabled === true) return true;
-            if (n.hasAttribute && (n.hasAttribute('disabled') || n.getAttribute('aria-disabled') === 'true')) return true;
-            if (n.classList && (n.classList.contains('oj-disabled') || n.classList.contains('oj-read-only'))) return true;
+            if (n.getAttribute) {
+                var dAttr = n.getAttribute('disabled');
+                if (dAttr !== null && String(dAttr).toLowerCase() !== 'false') return true;
+                if (String(n.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return true;
+            }
+            if (n.classList && n.classList.contains('oj-disabled')) return true;
         }
         return false;
+    }
+
+    function resolveClickableButton(el) {
+        if (!el) return null;
+        if (el.tagName === 'BUTTON' || el.tagName === 'A') return el;
+        var inside = deepQueryAll('button, [role="button"], a', el.shadowRoot || el);
+        for (var i = 0; i < inside.length; i++) {
+            if (isVisible(inside[i]) && !isDisabled(inside[i])) return inside[i];
+        }
+        return el;
+    }
+
+    function triggerOjAction(el) {
+        var host = closestAcrossShadow(el, 'oj-button, oj-c-button, oj-sp-button, oj-action-card, oj-sp-card');
+        if (!host) return false;
+        try {
+            host.dispatchEvent(new CustomEvent('ojAction', {
+                bubbles: true,
+                cancelable: true,
+                composed: true,
+                detail: { originalEvent: new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }) }
+            }));
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     function firePointerEvent(el, type, rect) {
@@ -534,7 +603,7 @@
     }
 
     function hasActiveSpinner() {
-        var spinners = deepQueryAll('oj-progress-circle, oj-c-progress-circle, oj-progress-bar, [role="progressbar"], .oj-busy');
+        var spinners = deepQueryAll('oj-progress-circle, oj-c-progress-circle, .oj-busy');
         for (var i = 0; i < spinners.length; i++) {
             if (isVisible(spinners[i])) return true;
         }
@@ -566,7 +635,7 @@
     }
 
     function readElementCountText() {
-        var txt = deepVisibleText(document.body);
+        var txt = fastPageText();
         var m = txt.match(/\b(\d+)\s+Elemente?\b/i);
         return m ? parseInt(m[1], 10) : null;
     }
@@ -695,28 +764,6 @@
         return m ? parseInt(m[1], 10) : 0;
     }
 
-    function findFirstDetailQtyInput() {
-        var inputs = deepQueryAll('input');
-        var best = null;
-        var bestTop = Infinity;
-        for (var i = 0; i < inputs.length; i++) {
-            var inp = inputs[i];
-            if (!isVisible(inp) || isDisabled(inp)) continue;
-            if (/^(checkbox|radio|hidden|file|submit|button)$/i.test(inp.type || '')) continue;
-            if (isSearchInput(inp)) continue;
-            var r = inp.getBoundingClientRect();
-            if (r.top < 160 || r.bottom > window.innerHeight - 55) continue;
-            var labels = getFieldLabels(inp).join(' ');
-            var isQty = /menge|quantity|qty/i.test(labels) || /^\d+$/.test(String(inp.value || '').trim());
-            if (!isQty) continue;
-            if (r.top < bestTop) {
-                bestTop = r.top;
-                best = inp;
-            }
-        }
-        return best;
-    }
-
     function findAddToCartButton() {
         var buttons = deepQueryAll('button, [role="button"], oj-button, oj-c-button');
         var best = null;
@@ -749,7 +796,7 @@
                 best = btn;
             }
         }
-        return bestScore >= 50 ? best : null;
+        return bestScore >= 50 ? resolveClickableButton(best) : null;
     }
 
     function findCartHeaderField(target) {
@@ -799,8 +846,45 @@
         return null;
     }
 
+    function findByExactVisibleText(pattern, maxTop) {
+        var matches = [];
+        var visited = new Set();
+
+        function walk(container) {
+            if (!container || visited.has(container)) return;
+            visited.add(container);
+            var nodes = container.childNodes || [];
+            for (var i = 0; i < nodes.length; i++) {
+                var child = nodes[i];
+                if (child.nodeType === 3) {
+                    var t = normSpace(child.nodeValue);
+                    if (t && pattern.test(t) && child.parentElement && isVisible(child.parentElement)) {
+                        var r = child.parentElement.getBoundingClientRect();
+                        if (!maxTop || r.top <= maxTop) {
+                            matches.push({ el: child.parentElement, rect: r });
+                        }
+                    }
+                } else if (child.nodeType === 1) {
+                    if (child.id === HUD_ID || child.hidden) continue;
+                    var tag = child.tagName;
+                    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+                    if (child.shadowRoot) walk(child.shadowRoot);
+                    if (tag === 'IFRAME') {
+                        try {
+                            if (child.contentDocument && child.contentDocument.body) walk(child.contentDocument.body);
+                        } catch (e) {}
+                    }
+                    walk(child);
+                }
+            }
+        }
+
+        walk(document.body);
+        return matches;
+    }
+
     function findWeiterleitenButton() {
-        var buttons = deepQueryAll('button, [role="button"], oj-button, oj-c-button');
+        var buttons = deepQueryAll('button, [role="button"], oj-button, oj-c-button, oj-sp-button, a, [tabindex]');
         var best = null;
         var bestScore = -1;
 
@@ -808,24 +892,63 @@
             var btn = buttons[i];
             if (!isVisible(btn) || isDisabled(btn)) continue;
             var meta = buttonMeta(btn);
-            if (!/\b(Weiterleiten|submit)\b/i.test(meta)) continue;
-            if (/nicht Weiterleiten|abbrechen|cancel/i.test(meta)) continue;
+            if (!/(weiterleiten|submit)/i.test(meta)) continue;
+            if (/nicht weiterleiten|abbrechen|cancel/i.test(meta)) continue;
             var r = btn.getBoundingClientRect();
             var score = 60;
-            if (/^Weiterleiten$/i.test(textOf(btn))) score += 20;
-            if (r.top < 220) score += 40;
+            if (/^weiterleiten$/i.test(textOf(btn))) score += 30;
+            if (r.top < 260) score += 40;
             if (r.left > window.innerWidth * 0.5) score += 20;
-            if (btn.tagName === 'BUTTON') score += 15;
+            if (btn.tagName === 'BUTTON') score += 25;
             if (score > bestScore) {
                 bestScore = score;
                 best = btn;
             }
         }
-        return best;
+        if (best) return resolveClickableButton(best);
+
+        var textHits = findByExactVisibleText(/^(weiterleiten|submit)$/i, 280);
+        if (textHits.length) {
+            textHits.sort(function (a, b) {
+                if (Math.abs(a.rect.top - b.rect.top) > 30) return a.rect.top - b.rect.top;
+                return b.rect.left - a.rect.left;
+            });
+            for (var j = 0; j < textHits.length; j++) {
+                var hit = textHits[j].el;
+                var clickable = closestAcrossShadow(hit, 'button, [role="button"], a, oj-button, oj-c-button, oj-sp-button, [tabindex]') || hit;
+                if (isVisible(clickable) && !isDisabled(clickable)) {
+                    return resolveClickableButton(clickable);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    function logTopRightDebug() {
+        try {
+            var all = deepQueryAll('button, [role="button"], oj-button, oj-c-button, oj-sp-button, a, span');
+            var info = [];
+            for (var i = 0; i < all.length; i++) {
+                var el = all[i];
+                if (!isVisible(el)) continue;
+                var r = el.getBoundingClientRect();
+                if (r.top > 240 || r.left < window.innerWidth * 0.6) continue;
+                info.push({
+                    tag: el.tagName,
+                    text: textOf(el).slice(0, 40),
+                    meta: buttonMeta(el).slice(0, 60),
+                    disabled: isDisabled(el),
+                    top: Math.round(r.top),
+                    left: Math.round(r.left)
+                });
+            }
+            console.warn('[Oracle Bestell Bot] Top-right elements:', info);
+        } catch (e) {}
     }
 
     function findRequisitionNumber() {
-        var txt = deepVisibleText(document.body);
+        var txt = fastPageText();
         var m = txt.match(/Anforderung\s+([A-Z0-9-]{4,})/i);
         return m ? m[1] : '';
     }
@@ -837,7 +960,7 @@
             var t = textOf(banners[i]);
             if (CHECK_FUNDS_RE.test(t)) return t;
         }
-        var fullText = deepVisibleText(document.body);
+        var fullText = fastPageText();
         if (CHECK_FUNDS_RE.test(fullText)) {
             var idx = fullText.search(CHECK_FUNDS_RE);
             return normSpace(fullText.slice(Math.max(0, idx - 80), idx + 140));
@@ -865,7 +988,7 @@
 
     function detectSubmissionSuccess() {
         if (!isShoppingCartPage()) return true;
-        var fullText = deepVisibleText(document.body);
+        var fullText = fastPageText();
         if (SUCCESS_RE.test(fullText)) return true;
         if (EMPTY_CART_RE.test(fullText)) return true;
         var count = readElementCountText();
@@ -906,12 +1029,10 @@
         var panel = document.getElementById(HUD_ID);
         if (!panel) return loadForm();
         var prod = panel.querySelector('#orc-product');
-        var qty = panel.querySelector('#orc-qty');
         var beschr = panel.querySelector('#orc-beschreibung');
         var begr = panel.querySelector('#orc-begruendung');
         var form = {
             product: prod ? normSpace(prod.value) : '',
-            qty: qty ? normalizeQty(qty.value) : 1,
             beschreibung: beschr ? String(beschr.value || '').trim() : '',
             begruendung: begr ? String(begr.value || '').trim() : ''
         };
@@ -924,7 +1045,7 @@
         var style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = ''
-            + '#' + HUD_ID + '{position:fixed;z-index:2147483646;top:76px;right:18px;width:min(386px,calc(100vw - 24px));color:#c9d1d9;font-family:"Segoe UI",Arial,sans-serif;border-radius:20px;overflow:hidden;'
+            + '#' + HUD_ID + '{position:fixed;z-index:2147483646;bottom:64px;right:18px;width:min(386px,calc(100vw - 24px));color:#c9d1d9;font-family:"Segoe UI",Arial,sans-serif;border-radius:20px;overflow:hidden;'
             + 'background:radial-gradient(circle at top left,rgba(249,115,22,.16),transparent 38%),linear-gradient(180deg,rgba(21,27,35,.98),rgba(13,17,23,.98));border:1px solid #2d3642;box-shadow:0 24px 56px rgba(0,0,0,.55);user-select:none}'
             + '#' + HUD_ID + ' *{box-sizing:border-box}'
             + '#' + HUD_ID + '[data-tone="active"]{border-color:rgba(249,115,22,.65)}'
@@ -946,9 +1067,6 @@
             + '#' + HUD_ID + '[data-tone="error"] .badge{border-color:rgba(248,81,73,.6);color:#f85149}'
             + '#' + HUD_ID + ' .step-pill{color:#8b949e;font-size:11px;font-weight:800}'
             + '#' + HUD_ID + ' .status{margin:7px 0 10px;color:#d7dee8;font-size:13px;font-weight:700;line-height:1.4;user-select:text}'
-            + '#' + HUD_ID + ' .field-row{display:flex;gap:8px}'
-            + '#' + HUD_ID + ' .field-grow{flex:1;min-width:0}'
-            + '#' + HUD_ID + ' .field-qty{width:76px;flex:0 0 76px}'
             + '#' + HUD_ID + ' .lbl-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:8px 0 4px}'
             + '#' + HUD_ID + ' label{display:block;color:#8b949e;font-size:10px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;margin:0}'
             + '#' + HUD_ID + ' .mini-btn{border:1px solid rgba(249,115,22,.35);background:rgba(249,115,22,.12);color:#fdba74;border-radius:7px;padding:2px 7px;font-size:10px;font-weight:800}'
@@ -984,6 +1102,7 @@
         panel.style.left = left + 'px';
         panel.style.top = top + 'px';
         panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
     }
 
     function mountHud() {
@@ -1020,16 +1139,8 @@
             +     '<div class="step-pill" id="orc-step"></div>'
             +   '</div>'
             +   '<div class="status" id="orc-status"></div>'
-            +   '<div class="field-row">'
-            +     '<div class="field-grow">'
-            +       '<div class="lbl-row"><label for="orc-product">Produkt / Suchbegriff</label></div>'
-            +       '<input id="orc-product" type="text" placeholder="z.B. N109060" value="' + hudEscape(form.product) + '">'
-            +     '</div>'
-            +     '<div class="field-qty">'
-            +       '<div class="lbl-row"><label for="orc-qty">Menge</label></div>'
-            +       '<input id="orc-qty" type="number" min="1" step="1" value="' + hudEscape(form.qty) + '">'
-            +     '</div>'
-            +   '</div>'
+            +   '<div class="lbl-row"><label for="orc-product">Einkaufsliste</label></div>'
+            +   '<input id="orc-product" type="text" placeholder="z.B. N109060" value="' + hudEscape(form.product) + '">'
             +   '<div class="lbl-row"><label for="orc-beschreibung">Beschreibung (links)</label></div>'
             +   '<textarea id="orc-beschreibung" placeholder="z.B. Oil für WH01">' + hudEscape(form.beschreibung) + '</textarea>'
             +   '<div class="lbl-row">'
@@ -1056,6 +1167,7 @@
             panel.style.left = rect.left + 'px';
             panel.style.top = rect.top + 'px';
             panel.style.right = 'auto';
+            panel.style.bottom = 'auto';
             function move(e) {
                 if (!drag) return;
                 var nextLeft = Math.min(Math.max(8, e.clientX - drag.dx), Math.max(8, window.innerWidth - 120));
@@ -1082,7 +1194,7 @@
             gmSet(MIN_KEY, isMin ? '1' : '0');
         });
 
-        ['#orc-product', '#orc-qty', '#orc-beschreibung', '#orc-begruendung'].forEach(function (sel) {
+        ['#orc-product', '#orc-beschreibung', '#orc-begruendung'].forEach(function (sel) {
             var field = panel.querySelector(sel);
             if (!field) return;
             field.addEventListener('input', function () {
@@ -1159,7 +1271,6 @@
             if (last && (last.product || last.reqNr)) {
                 lastWrap.innerHTML = '<div class="last"><em>ZULETZT BESTELLT</em>'
                     + '<div><b>' + hudEscape(last.product || 'Warenkorb') + '</b>'
-                    + (last.qty && last.qty > 1 ? ' · ' + hudEscape(last.qty) + '×' : '')
                     + (last.reqNr ? ' · ' + hudEscape(last.reqNr) : '') + '</div>'
                     + (last.beschreibung ? '<div>' + hudEscape(last.beschreibung) + '</div>' : '')
                     + '</div>';
@@ -1176,33 +1287,50 @@
         setStatus(reason || 'Gestoppt.', 'neutral', '');
     }
 
-    async function stepSearchAndSelect(run) {
-        setStatus('Suche Einkaufsliste "' + run.product + '"...', 'active', 'Schritt 2/8');
-        await waitForIdle(10000);
+    function findLiveMatchingCard(query) {
+        var cards = findShoppingListCards();
+        for (var i = 0; i < cards.length; i++) {
+            if (cardMatchesQuery(cards[i].text, query)) return cards[i];
+        }
+        return null;
+    }
 
-        var searchInput = await waitFor(findShoppingListsSearchInput, 15000, 200);
+    async function stepSearchAndSelect(run) {
+        setStatus('Warte auf Einkaufslisten...', 'active', 'Schritt 2/8');
+        await waitForIdle(15000);
+
+        var searchInput = await waitFor(findShoppingListsSearchInput, 25000, 250);
         if (!searchInput) throw new Error('Suchfeld "Nach Einkaufslisten suchen" nicht gefunden.');
 
+        await waitFor(function () {
+            return !hasActiveSpinner() && (findShoppingListCards().length > 0 || readElementCountText() !== null);
+        }, 20000, 250);
+        await sleep(450);
+
+        setStatus('Suche Einkaufsliste "' + run.product + '"...', 'active', 'Schritt 2/8');
         var beforeCount = readElementCountText();
         var beforeCards = findShoppingListCards();
         var beforeFirstText = beforeCards.length ? beforeCards[0].text : '';
 
+        searchInput = findShoppingListsSearchInput() || searchInput;
         setFieldValue(searchInput, '');
-        await sleep(120);
-        setFieldValue(searchInput, run.product);
         await sleep(180);
+        setFieldValue(searchInput, run.product);
+        await sleep(260);
         pressEnter(searchInput);
 
         setStatus('Warte auf Suchergebnis...', 'active', 'Schritt 3/8');
-        await sleep(350);
+        await sleep(600);
 
+        var searchStartedAt = Date.now();
         var fallbackTriggered = false;
         var matchedCard = await waitFor(function () {
+            if (hasActiveSpinner()) return null;
             var countNow = readElementCountText();
             var cards = findShoppingListCards();
             var matches = cards.filter(function (c) { return cardMatchesQuery(c.text, run.product); });
 
-            if (countNow === 0 && !hasActiveSpinner()) {
+            if (countNow === 0 && Date.now() - searchStartedAt > 1500) {
                 return { empty: true };
             }
 
@@ -1210,81 +1338,82 @@
                 var listChanged = (beforeCount !== null && countNow !== null && countNow !== beforeCount)
                     || cards.length !== beforeCards.length
                     || (cards.length > 0 && cards[0].text !== beforeFirstText);
-                if (listChanged || matches.length === cards.length) {
+                if (listChanged || matches.length === cards.length || Date.now() - searchStartedAt > 2500) {
                     return matches[0];
                 }
             }
 
-            if (!fallbackTriggered && !hasActiveSpinner()) {
+            if (!fallbackTriggered && Date.now() - searchStartedAt > 1800) {
                 fallbackTriggered = true;
-                triggerOjSearchAction(searchInput, run.product);
-                pressEnter(searchInput);
+                var liveSearch = findShoppingListsSearchInput() || searchInput;
+                triggerOjSearchAction(liveSearch, run.product);
+                pressEnter(liveSearch);
             }
             return null;
-        }, 12000, 250);
+        }, 25000, 300);
 
         if (!matchedCard) {
-            var finalCards = findShoppingListCards().filter(function (c) {
-                return cardMatchesQuery(c.text, run.product);
-            });
-            if (finalCards.length) matchedCard = finalCards[0];
+            matchedCard = findLiveMatchingCard(run.product);
         }
 
         if (!matchedCard || matchedCard.empty) {
             throw new Error('Keine Einkaufsliste für "' + run.product + '" gefunden.');
         }
 
-        setStatus('Öffne "' + matchedCard.text.slice(0, 48) + '"...', 'active', 'Schritt 3/8');
+        await sleep(500);
+        await waitForIdle(10000);
+
+        var liveCard = findLiveMatchingCard(run.product) || matchedCard;
+        setStatus('Öffne "' + liveCard.text.slice(0, 48) + '"...', 'active', 'Schritt 3/8');
         run.phase = 'add_to_cart';
         saveRunState(run);
 
-        fireClick(pickCardClickTarget(matchedCard.el));
-        var opened = await waitFor(isShoppingListDetailsPage, 3000, 150);
+        fireClick(pickCardClickTarget(liveCard.el));
+        var opened = await waitFor(isShoppingListDetailsPage, 4500, 200);
         if (!opened) {
-            fireClick(matchedCard.el);
-            opened = await waitFor(isShoppingListDetailsPage, 12000, 200);
+            var retryCard = findLiveMatchingCard(run.product) || liveCard;
+            fireClick(retryCard.el);
+            triggerOjAction(retryCard.el);
+            opened = await waitFor(isShoppingListDetailsPage, 15000, 250);
         }
         if (!opened) throw new Error('Einkaufslistendetails wurden nicht geöffnet.');
     }
 
     async function stepAddToCart(run) {
-        setStatus('Lade Einkaufslistendetails...', 'active', 'Schritt 4/8');
-        await waitForIdle(10000);
+        setStatus('Warte auf Einkaufslistendetails...', 'active', 'Schritt 4/8');
+        await waitForIdle(15000);
 
-        var addBtn = await waitFor(findAddToCartButton, 15000, 250);
+        var addBtn = await waitFor(function () {
+            if (hasActiveSpinner()) return null;
+            return findAddToCartButton();
+        }, 25000, 300);
         if (!addBtn) throw new Error('"In Warenkorb"-Button nicht gefunden.');
 
-        var qty = normalizeQty(run.qty);
-        if (qty > 1) {
-            var qtyInput = findFirstDetailQtyInput();
-            if (qtyInput) {
-                setFieldValue(qtyInput, String(qty));
-                blurField(qtyInput);
-                await sleep(300);
-            }
-        }
+        await sleep(500);
 
+        addBtn = findAddToCartButton() || addBtn;
         var prevCartCount = readCartBadgeCount();
         setStatus('Lege Artikel in den Warenkorb...', 'active', 'Schritt 4/8');
         fireClick(addBtn);
 
         await waitFor(function () {
             if (readCartBadgeCount() > prevCartCount) return true;
-            var txt = deepVisibleText(document.body);
+            var txt = fastPageText();
             if (/dem warenkorb hinzugefügt|in den warenkorb gelegt|added to cart/i.test(txt)) return true;
             return false;
-        }, 8000, 250);
+        }, 15000, 300);
 
-        await sleep(350);
+        await waitForIdle(8000);
+        await sleep(650);
 
         setStatus('Öffne Warenkorb...', 'active', 'Schritt 5/8');
         run.phase = 'cart_fill_submit';
         saveRunState(run);
 
-        var cartTab = findCartTab();
+        var cartTab = await waitFor(findCartTab, 10000, 250);
         if (cartTab) {
             fireClick(cartTab);
-            var reachedCart = await waitFor(isShoppingCartPage, 5000, 200);
+            var reachedCart = await waitFor(isShoppingCartPage, 8000, 250);
             if (!reachedCart) {
                 location.assign(location.origin + SHOPPING_CART_PATH);
                 return;
@@ -1304,40 +1433,52 @@
         var begrEl = null;
 
         await waitFor(function () {
+            if (hasActiveSpinner()) return false;
             if (needBeschr && !beschrEl) beschrEl = findCartHeaderField('beschreibung');
             if (needBegr && !begrEl) begrEl = findCartHeaderField('begruendung');
             return (!needBeschr || beschrEl) && (!needBegr || begrEl);
-        }, 15000, 250);
+        }, 25000, 300);
+
+        await sleep(450);
 
         if (needBeschr) {
+            beschrEl = findCartHeaderField('beschreibung') || beschrEl;
             if (!beschrEl) throw new Error('Feld "Beschreibung" im Warenkorb nicht gefunden.');
             if (!onlyIfEmpty || !normSpace(beschrEl.value)) {
                 setFieldValue(beschrEl, run.beschreibung);
-                await sleep(120);
+                await sleep(180);
                 blurField(beschrEl);
-                await sleep(150);
+                await sleep(220);
             }
         }
 
         if (needBegr) {
+            begrEl = findCartHeaderField('begruendung') || begrEl;
             if (!begrEl) throw new Error('Feld "Begründung" im Warenkorb nicht gefunden.');
             if (!onlyIfEmpty || !normSpace(begrEl.value)) {
                 setFieldValue(begrEl, run.begruendung);
-                await sleep(120);
+                await sleep(180);
                 blurField(begrEl);
-                await sleep(150);
+                await sleep(220);
             }
         }
 
-        await sleep(450);
+        await waitForIdle(4000);
+        await sleep(800);
     }
 
     async function stepSubmitAndWatch(run) {
-        setStatus('Klicke Weiterleiten...', 'active', run.reloadCount > 0 ? 'Schritt 8/8' : 'Schritt 7/8');
-        await waitForIdle(8000);
+        setStatus('Suche Weiterleiten-Button...', 'active', run.reloadCount > 0 ? 'Schritt 8/8' : 'Schritt 7/8');
+        await waitForIdle(2500);
 
-        var submitBtn = await waitFor(findWeiterleitenButton, 15000, 250);
-        if (!submitBtn) throw new Error('Button "Weiterleiten" nicht gefunden.');
+        var submitBtn = await waitFor(findWeiterleitenButton, 25000, 300);
+        if (!submitBtn) {
+            logTopRightDebug();
+            throw new Error('Button "Weiterleiten" nicht gefunden.');
+        }
+
+        await sleep(300);
+        submitBtn = findWeiterleitenButton() || submitBtn;
 
         var reqNr = findRequisitionNumber();
         if (reqNr) {
@@ -1345,24 +1486,35 @@
             saveRunState(run);
         }
 
+        setStatus('Klicke Weiterleiten...', 'active', run.reloadCount > 0 ? 'Schritt 8/8' : 'Schritt 7/8');
         fireClick(submitBtn);
         setStatus('Prüfe Weiterleitung...', 'active', 'Schritt 8/8');
 
+        var fallbackClickDone = false;
         var startWait = Date.now();
         var outcome = await waitFor(function () {
             var checkFundsErr = detectCheckFundsError();
             if (checkFundsErr) return { type: 'checkFunds', detail: checkFundsErr };
 
-            if (Date.now() - startWait > 900 && detectSubmissionSuccess()) {
+            if (Date.now() - startWait > 1000 && detectSubmissionSuccess()) {
                 return { type: 'success' };
             }
 
-            if (Date.now() - startWait > 1200) {
+            if (Date.now() - startWait > 1500) {
                 var otherErr = detectOtherErrorBanner();
                 if (otherErr) return { type: 'error', detail: otherErr };
             }
+
+            if (!fallbackClickDone && Date.now() - startWait > 2500 && !hasActiveSpinner() && isShoppingCartPage()) {
+                var stillBtn = findWeiterleitenButton();
+                if (stillBtn && !isDisabled(stillBtn)) {
+                    fallbackClickDone = true;
+                    triggerOjAction(stillBtn);
+                    fireClick(stillBtn);
+                }
+            }
             return null;
-        }, 20000, 300);
+        }, 30000, 300);
 
         if (!outcome) {
             if (detectSubmissionSuccess()) {
@@ -1378,7 +1530,7 @@
                 run.phase = 'post_reload_submit';
                 saveRunState(run);
                 setStatus('POR-2011254 erkannt – lade Seite 1× neu & leite weiter...', 'active', 'Schritt 8/8');
-                await sleep(400);
+                await sleep(450);
                 location.reload();
                 return 'reloading';
             }
@@ -1393,7 +1545,6 @@
         bumpCount();
         saveLast({
             product: run.product,
-            qty: run.qty,
             beschreibung: run.beschreibung,
             begruendung: run.begruendung,
             reqNr: run.reqNr || '',
@@ -1446,11 +1597,11 @@
             }
 
             if (run.phase === 'post_reload_submit') {
-                setStatus('Seite neu geladen – prüfe Felder & leite weiter...', 'active', 'Schritt 8/8');
+                setStatus('Seite neu geladen – warte auf Warenkorb...', 'active', 'Schritt 8/8');
                 await waitFor(function () {
                     return isShoppingCartPage() && !hasActiveSpinner() && !!findWeiterleitenButton();
-                }, 20000, 300);
-                await sleep(500);
+                }, 30000, 300);
+                await sleep(800);
                 await fillCartHeaderFields(run, true);
                 var res2 = await stepSubmitAndWatch(run);
                 if (res2 === 'reloading' || res2 === 'done') return;
@@ -1470,7 +1621,7 @@
         if (busy) return;
         var form = readInputsFromHud();
         if (!form.product) {
-            setStatus('Bitte zuerst ein Produkt / Suchbegriff eingeben.', 'error', '');
+            setStatus('Bitte zuerst eine Einkaufsliste eingeben.', 'error', '');
             var inp = document.querySelector('#' + HUD_ID + ' #orc-product');
             if (inp) inp.focus();
             return;
@@ -1478,7 +1629,6 @@
         var run = {
             phase: isShoppingListsPage() ? 'search_list' : 'go_shopping_lists',
             product: form.product,
-            qty: form.qty,
             beschreibung: form.beschreibung,
             begruendung: form.begruendung,
             reloadCount: 0,
@@ -1494,7 +1644,6 @@
         var run = {
             phase: 'cart_fill_submit',
             product: form.product || 'Warenkorb',
-            qty: form.qty,
             beschreibung: form.beschreibung,
             begruendung: form.begruendung,
             reloadCount: 0,
