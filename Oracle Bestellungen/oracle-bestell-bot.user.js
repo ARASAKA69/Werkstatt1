@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Oracle Bestell Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0.4
+// @version      1.0.5
 // @description  Automatisiert Oracle Einkaufslisten-Suche, Warenkorb, Beschreibung/Begründung, Weiterleiten und POR-2011254 Reload-Retry
 // @author       ARASAKA
 // @match        *://*.oraclecloud.com/fscmUI/redwood/procurement/*
@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0.4';
+    var BOT_VERSION = '1.0.5';
     var HUD_ID = 'orc-bestell-bot';
     var STYLE_ID = 'orc-bestell-style';
     var RUN_KEY = 'orc_bestell_run_state';
@@ -400,30 +400,55 @@
     }
 
     function triggerOjAction(el) {
-        var host = closestAcrossShadow(el, 'oj-button, oj-c-button, oj-sp-button, oj-action-card, oj-sp-card');
-        if (!host) return false;
-        try {
-            host.dispatchEvent(new CustomEvent('ojAction', {
-                bubbles: true,
-                cancelable: true,
-                composed: true,
-                detail: { originalEvent: new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }) }
-            }));
-            return true;
-        } catch (e) {
-            return false;
+        var targets = [];
+        var upHost = closestAcrossShadow(el, 'oj-button, oj-c-button, oj-sp-button, oj-action-card, oj-c-action-card, oj-sp-card');
+        if (upHost) targets.push(upHost);
+        var downHosts = deepQueryAll('oj-action-card, oj-c-action-card, oj-sp-card, oj-button, oj-c-button, oj-sp-button', el);
+        for (var i = 0; i < downHosts.length; i++) {
+            if (targets.indexOf(downHosts[i]) === -1) targets.push(downHosts[i]);
         }
+        var fired = false;
+        for (var j = 0; j < targets.length; j++) {
+            try {
+                targets[j].dispatchEvent(new CustomEvent('ojAction', {
+                    bubbles: true,
+                    cancelable: true,
+                    composed: true,
+                    detail: { originalEvent: new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, detail: 1 }) }
+                }));
+                fired = true;
+            } catch (e) {}
+        }
+        return fired;
+    }
+
+    function deepElementAtPoint(x, y) {
+        var el = document.elementFromPoint(x, y);
+        var guard = 0;
+        while (el && el.shadowRoot && guard < 10) {
+            var inner = el.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === el) break;
+            el = inner;
+            guard++;
+        }
+        return el;
     }
 
     function firePointerEvent(el, type, rect) {
+        var isUp = type === 'pointerup' || type === 'mouseup';
         var opts = {
             bubbles: true,
             cancelable: true,
             composed: true,
+            view: window,
+            detail: type === 'click' || isUp || type === 'mousedown' || type === 'pointerdown' ? 1 : 0,
             clientX: rect.left + rect.width / 2,
             clientY: rect.top + rect.height / 2,
             button: 0,
-            buttons: type === 'pointerup' || type === 'mouseup' ? 0 : 1
+            buttons: isUp ? 0 : 1,
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true
         };
         var Ctor = type.indexOf('pointer') === 0 && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
         try {
@@ -646,7 +671,7 @@
         var maxY = window.innerHeight - 55;
         var candidates = [];
 
-        var semantic = deepQueryAll('oj-action-card, oj-sp-card, [role="listitem"], [role="option"], [role="gridcell"], .oj-listview-item, a');
+        var semantic = deepQueryAll('oj-c-action-card, oj-action-card, oj-sp-card, [role="listitem"], [role="option"], [role="gridcell"], [role="button"], .oj-listview-item, a');
         for (var i = 0; i < semantic.length; i++) {
             var el = semantic[i];
             if (!isVisible(el)) continue;
@@ -722,12 +747,13 @@
 
     function pickCardClickTarget(cardEl) {
         if (!cardEl) return null;
-        if (cardEl.shadowRoot) {
-            var shInner = cardEl.shadowRoot.querySelector('a, button, [role="button"], [tabindex="0"]');
-            if (shInner && isVisible(shInner)) return shInner;
+        var deepAction = deepQueryAll('oj-c-action-card, oj-action-card, oj-sp-card, a, button, [role="button"], [tabindex="0"]', cardEl);
+        for (var i = 0; i < deepAction.length; i++) {
+            if (isVisible(deepAction[i]) && !isDisabled(deepAction[i])) return deepAction[i];
         }
-        var inner = cardEl.querySelector('a, button, [role="button"], [tabindex="0"], h1, h2, h3, h4, span');
-        if (inner && isVisible(inner)) return inner;
+        var rect = cardEl.getBoundingClientRect();
+        var atPoint = deepElementAtPoint(rect.left + Math.min(48, rect.width / 2), rect.top + Math.min(30, rect.height / 2));
+        if (atPoint && !isInsideHud(atPoint)) return atPoint;
         return cardEl;
     }
 
@@ -1368,13 +1394,29 @@
         run.phase = 'add_to_cart';
         saveRunState(run);
 
-        fireClick(pickCardClickTarget(liveCard.el));
-        var opened = await waitFor(isShoppingListDetailsPage, 4500, 200);
+        var firstTarget = pickCardClickTarget(liveCard.el);
+        try {
+            console.info('[Oracle Bestell Bot] Opening card:', liveCard.el.tagName, '->', firstTarget && firstTarget.tagName);
+        } catch (e) {}
+        fireClick(firstTarget);
+
+        var opened = await waitFor(isShoppingListDetailsPage, 3500, 200);
         if (!opened) {
             var retryCard = findLiveMatchingCard(run.product) || liveCard;
-            fireClick(retryCard.el);
+            var rect = retryCard.el.getBoundingClientRect();
+            var hitEl = deepElementAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            if (hitEl && !isInsideHud(hitEl)) {
+                fireClick(hitEl);
+            }
             triggerOjAction(retryCard.el);
-            opened = await waitFor(isShoppingListDetailsPage, 15000, 250);
+            opened = await waitFor(isShoppingListDetailsPage, 4000, 200);
+        }
+        if (!opened) {
+            var retryCard2 = findLiveMatchingCard(run.product) || liveCard;
+            var focusTarget = pickCardClickTarget(retryCard2.el) || retryCard2.el;
+            fireClick(retryCard2.el);
+            pressEnter(focusTarget);
+            opened = await waitFor(isShoppingListDetailsPage, 10000, 250);
         }
         if (!opened) throw new Error('Einkaufslistendetails wurden nicht geöffnet.');
     }
