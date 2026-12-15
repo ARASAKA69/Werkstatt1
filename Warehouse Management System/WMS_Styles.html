@@ -10952,6 +10952,114 @@
   .save-lock-target:empty {
     display: none;
   }
+  .save-lock-tools {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin: -6px 0 16px;
+  }
+  .save-lock-old-regal {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: -4px 0 14px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.48);
+    color: #fde68a;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .save-lock-old-regal[hidden] {
+    display: none;
+  }
+  .save-lock-old-regal-lbl {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: rgba(253, 230, 138, 0.78);
+  }
+  .save-lock-old-regal-val {
+    font-size: 15px;
+    font-weight: 900;
+    color: #fbbf24;
+    letter-spacing: 0.02em;
+  }
+  html[data-theme="light"] .save-lock-old-regal {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
+  }
+  html[data-theme="light"] .save-lock-old-regal-lbl {
+    color: #b45309;
+  }
+  html[data-theme="light"] .save-lock-old-regal-val {
+    color: #78350f;
+  }
+  .save-lock-tools[hidden] {
+    display: none;
+  }
+  .save-lock-tool-btn {
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e8edf4;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .save-lock-tool-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.3);
+  }
+  .save-lock-tool-btn--dymo {
+    background: rgba(63, 160, 219, 0.14);
+    border-color: rgba(63, 160, 219, 0.44);
+    color: #8fd3ff;
+  }
+  .save-lock-tool-btn--dymo:hover {
+    background: rgba(63, 160, 219, 0.24);
+    border-color: #3FA0DB;
+    color: #ffffff;
+  }
+  .save-lock-tool-btn.is-ok {
+    background: rgba(86, 211, 100, 0.18);
+    border-color: rgba(86, 211, 100, 0.6);
+    color: #7ee787;
+  }
+  .save-lock-tool-btn.is-err {
+    background: rgba(248, 81, 73, 0.18);
+    border-color: rgba(248, 81, 73, 0.6);
+    color: #ff9c96;
+  }
+  html[data-theme="light"] .save-lock-tool-btn {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #1e293b;
+  }
+  html[data-theme="light"] .save-lock-tool-btn:hover {
+    background: #e2e8f0;
+  }
+  html[data-theme="light"] .save-lock-tool-btn--dymo {
+    background: #e0f2fe;
+    border-color: #0284c7;
+    color: #0369a1;
+  }
+  html[data-theme="light"] .save-lock-tool-btn.is-ok {
+    background: #dcfce7;
+    border-color: #16a34a;
+    color: #166534;
+  }
+  html[data-theme="light"] .save-lock-tool-btn.is-err {
+    background: #fee2e2;
+    border-color: #dc2626;
+    color: #991b1b;
+  }
   .save-lock-progress-wrap {
     margin: 0 0 18px;
   }

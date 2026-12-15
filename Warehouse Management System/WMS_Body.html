@@ -1223,6 +1223,14 @@
     <div class="save-lock-kicker" id="saveLockKicker">GOOGLE SHEET SYNC · HUD GESPERRT</div>
     <div class="save-lock-title" id="saveLockTitle">Speichere im Google Sheet…</div>
     <div class="save-lock-target" id="saveLockTarget"></div>
+    <div class="save-lock-old-regal" id="saveLockOldRegal" hidden>
+      <span class="save-lock-old-regal-lbl">Stand vorher in</span>
+      <span class="save-lock-old-regal-val" id="saveLockOldRegalVal"></span>
+    </div>
+    <div class="save-lock-tools" id="saveLockTools" hidden>
+      <button type="button" class="save-lock-tool-btn" id="saveLockCopyStockBtn" onclick="saveLockCopyStockId()">📋 Stock-ID kopieren</button>
+      <button type="button" class="save-lock-tool-btn save-lock-tool-btn--dymo" id="saveLockDymoBtn" onclick="saveLockPrintDymo()">🖨️ DYMO Etikett drucken</button>
+    </div>
     <div class="save-lock-progress-wrap">
       <div class="save-lock-progress-track">
         <div class="save-lock-progress-bar" id="saveLockProgressBar"></div>

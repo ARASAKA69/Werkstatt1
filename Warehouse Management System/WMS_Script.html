@@ -2723,6 +2723,25 @@
       + '</div></div>';
   }
 
+  function normalizeSaveLockOldRegal(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s || /^leer$/i.test(s) || /^[-—]+$/.test(s) || isRegalTagesliste(s)) return '';
+    return s;
+  }
+
+  function resolveSaveLockOldRegal(raw, stockId) {
+    var s = normalizeSaveLockOldRegal(raw);
+    if (s) return s;
+    var sid = normalizeStockInput(stockId || '');
+    if (!sid || !refurbCache || !refurbCache.rows) return '';
+    for (var i = 0; i < refurbCache.rows.length; i++) {
+      if (!cellMatchesStockIdJs(refurbCache.rows[i][0], sid)) continue;
+      var found = normalizeSaveLockOldRegal(refurbCache.rows[i][6]);
+      if (found) return found;
+    }
+    return '';
+  }
+
   function syncSaveLockUi() {
     var st = saveLockState;
     var overlay = document.getElementById('saveLockOverlay');
@@ -2761,6 +2780,19 @@
     }
     if (titleEl) titleEl.textContent = st.title || 'Speichere im Google Sheet…';
     if (targetEl) targetEl.textContent = st.target || '';
+    var oldRegalEl = document.getElementById('saveLockOldRegal');
+    var oldRegalValEl = document.getElementById('saveLockOldRegalVal');
+    if (oldRegalEl) {
+      if (st.oldRegal) {
+        oldRegalEl.hidden = false;
+        if (oldRegalValEl) oldRegalValEl.textContent = st.oldRegal;
+      } else {
+        oldRegalEl.hidden = true;
+        if (oldRegalValEl) oldRegalValEl.textContent = '';
+      }
+    }
+    var toolsEl = document.getElementById('saveLockTools');
+    if (toolsEl) toolsEl.hidden = !st.stockId;
     if (bar) bar.style.width = Math.max(8, Math.min(100, Math.round(st.progress))) + '%';
     if (progLabel) progLabel.textContent = st.progressLabel || 'Warte auf Google Sheet…';
     if (elapsedEl) elapsedEl.textContent = st.elapsedSec + 's';
@@ -2980,6 +3012,10 @@
     st.sheetStepState = 'ok';
     st.sheetStepSub = subText || 'Im Google Sheet bestätigt';
     st.sheetPayload = payload;
+    if (payload && payload.oldRegal != null) {
+      var updatedOldRegal = normalizeSaveLockOldRegal(payload.oldRegal);
+      if (updatedOldRegal) st.oldRegal = updatedOldRegal;
+    }
     st.detailText = '';
     st.detailKind = '';
     if (typeof st.onSheetOk === 'function') {
@@ -3036,6 +3072,9 @@
       kicker: cfg.kicker || 'GOOGLE SHEET SYNC · HUD GESPERRT',
       title: cfg.title || 'Speichere im Google Sheet…',
       target: cfg.target || '',
+      stockId: normalizeStockInput(cfg.stockId || currentStock || ''),
+      oldRegal: resolveSaveLockOldRegal(cfg.oldRegal, cfg.stockId || currentStock || ''),
+      dymoCopies: cfg.dymoCopies || 0,
       sheetLabel: cfg.sheetLabel || 'Google Sheet aktualisieren',
       carolLabel: cfg.carolLabel || 'Carol Automatisierung',
       waitCarol: !!cfg.waitCarol,
@@ -3071,6 +3110,18 @@
       onAbort: cfg.onAbort || null
     };
     saveLockState = st;
+    var copyBtnReset = document.getElementById('saveLockCopyStockBtn');
+    if (copyBtnReset) {
+      clearTimeout(copyBtnReset._resetTimer);
+      copyBtnReset.classList.remove('is-ok', 'is-err');
+      copyBtnReset.textContent = '📋 Stock-ID kopieren';
+    }
+    var dymoBtnReset = document.getElementById('saveLockDymoBtn');
+    if (dymoBtnReset) {
+      clearTimeout(dymoBtnReset._resetTimer);
+      dymoBtnReset.classList.remove('is-ok', 'is-err');
+      dymoBtnReset.textContent = '🖨️ DYMO Etikett drucken';
+    }
     var overlay = document.getElementById('saveLockOverlay');
     if (overlay) {
       overlay.classList.add('open');
@@ -3105,6 +3156,80 @@
   function saveLockManualReleaseCarol() {
     if (!saveLockState || !saveLockState.sheetDone || !saveLockState.waitCarol || saveLockState.carolDone) return;
     markSaveLockCarolOk('Manuell bestätigt', { warn: true });
+  }
+
+  function saveLockCopyStockId() {
+    if (!saveLockState || !saveLockState.stockId) return;
+    var sid = saveLockState.stockId;
+    var btn = document.getElementById('saveLockCopyStockBtn');
+    function markCopied() {
+      if (!btn) return;
+      btn.classList.remove('is-err');
+      btn.classList.add('is-ok');
+      btn.textContent = '✅ ' + sid + ' kopiert';
+      clearTimeout(btn._resetTimer);
+      btn._resetTimer = setTimeout(function() {
+        btn.classList.remove('is-ok');
+        btn.textContent = '📋 Stock-ID kopieren';
+      }, 1800);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(sid).then(markCopied).catch(function() {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = sid;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          markCopied();
+        } catch (eCopy) {}
+      });
+    } else {
+      try {
+        var ta2 = document.createElement('textarea');
+        ta2.value = sid;
+        ta2.style.position = 'fixed';
+        ta2.style.opacity = '0';
+        document.body.appendChild(ta2);
+        ta2.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta2);
+        markCopied();
+      } catch (eCopy2) {}
+    }
+  }
+
+  function saveLockPrintDymo() {
+    if (!saveLockState || !saveLockState.stockId) return;
+    var sid = saveLockState.stockId;
+    var btn = document.getElementById('saveLockDymoBtn');
+    var copies = saveLockState.dymoCopies;
+    if (!(copies > 0)) {
+      var cntEl = document.getElementById('dymoCount');
+      var parsed = cntEl ? parseInt(cntEl.value, 10) : 1;
+      copies = (!isNaN(parsed) && parsed > 0) ? parsed : 1;
+    }
+    var res = sendDymoPrint({ stockId: sid, copies: copies, silent: true });
+    if (!btn) return;
+    clearTimeout(btn._resetTimer);
+    if (res && res.success && !res.skipped) {
+      wmsBeep('ok');
+      btn.classList.remove('is-err');
+      btn.classList.add('is-ok');
+      btn.textContent = '✅ DYMO gesendet (' + copies + '×)';
+    } else {
+      wmsBeep('err');
+      btn.classList.remove('is-ok');
+      btn.classList.add('is-err');
+      btn.textContent = '❌ ' + ((res && res.message) ? res.message : 'DYMO Fehler');
+    }
+    btn._resetTimer = setTimeout(function() {
+      btn.classList.remove('is-ok', 'is-err');
+      btn.textContent = '🖨️ DYMO Etikett drucken';
+    }, 2400);
   }
 
   function saveLockAbort() {
@@ -5223,9 +5348,15 @@
     var targetLabel = (nbEnt.stockId ? (nbEnt.stockId + ' · ') : '') + String(value || 'LEER');
     var sheetLbl = 'Google Sheet: Nachbestellung Status' + (nbIsExitOrder(nbEnt.typ) ? ' & Input Exit' : '');
 
+    var nbQtyEl = document.getElementById('nb-qty-' + index);
+    var nbQtyParsed = nbQtyEl ? parseInt(nbQtyEl.value, 10) : 0;
+
     openSaveLock({
       title: 'Nachbestellung Status speichern',
       target: targetLabel,
+      stockId: nbEnt.stockId || '',
+      oldRegal: nbEnt.regal || '',
+      dymoCopies: (!isNaN(nbQtyParsed) && nbQtyParsed > 0) ? nbQtyParsed : 0,
       waitCarol: carolStarted,
       sheetLabel: sheetLbl,
       carolLabel: 'Carol Automatisierung (Nachbestellung)',
@@ -5451,9 +5582,15 @@
     }
     var targetLabel = (nbEnt.stockId ? (nbEnt.stockId + ' · ') : '') + (val || 'LEER');
 
+    var nbRegalQtyEl = document.getElementById('nb-qty-' + index);
+    var nbRegalQtyParsed = nbRegalQtyEl ? parseInt(nbRegalQtyEl.value, 10) : 0;
+
     openSaveLock({
       title: 'Nachbestellung Lagerort speichern',
       target: targetLabel,
+      stockId: nbEnt.stockId || '',
+      oldRegal: prevRegal,
+      dymoCopies: (!isNaN(nbRegalQtyParsed) && nbRegalQtyParsed > 0) ? nbRegalQtyParsed : 0,
       waitCarol: false,
       sheetLabel: 'Google Sheet: Nachbestellung Lagerort',
       onExecute: function(ctx) {
@@ -11187,6 +11324,8 @@
     openSaveLock({
       title: 'Kommentar + Regal speichern',
       target: stockId + ' · ' + regal,
+      stockId: stockId,
+      oldRegal: liveExpectedRegal,
       waitCarol: waitPartialCarol,
       sheetLabel: 'Google Sheet: Kommentar, Status & Regal',
       carolLabel: 'Carol: Ausgewählte Teile auf Delivered',
@@ -11356,6 +11495,8 @@
     openSaveLock({
       title: 'Regal einlagern',
       target: stockId + ' · ' + regal,
+      stockId: stockId,
+      oldRegal: liveExpectedRegal,
       waitCarol: false,
       sheetLabel: 'Google Sheet: Regal einlagern',
       onExecute: function(ctx) {
@@ -11889,6 +12030,8 @@
     openSaveLock({
       title: 'Auftrag beenden & Carol',
       target: stockId + ' → Tagesliste',
+      stockId: stockId,
+      oldRegal: liveExpectedRegal,
       waitCarol: true,
       sheetLabel: 'Google Sheet: Kommentar, Herausgegeben & Tagesliste',
       carolLabel: 'Carol Automatisierung (Delivered & Druck)',
