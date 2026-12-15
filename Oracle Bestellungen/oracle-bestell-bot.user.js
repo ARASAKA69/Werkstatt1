@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Oracle Bestell Bot
 // @namespace    http://tampermonkey.net/
-// @version      1.0.5
+// @version      1.0.6
 // @description  Automatisiert Oracle Einkaufslisten-Suche, Warenkorb, Beschreibung/Begründung, Weiterleiten und POR-2011254 Reload-Retry
 // @author       ARASAKA
 // @match        *://*.oraclecloud.com/fscmUI/redwood/procurement/*
@@ -15,7 +15,7 @@
 (function () {
     'use strict';
 
-    var BOT_VERSION = '1.0.5';
+    var BOT_VERSION = '1.0.6';
     var HUD_ID = 'orc-bestell-bot';
     var STYLE_ID = 'orc-bestell-style';
     var RUN_KEY = 'orc_bestell_run_state';
@@ -199,11 +199,15 @@
         return null;
     }
 
+    function isVbBinding(val) {
+        return /^\s*(\[\[|\{\{)/.test(String(val || ''));
+    }
+
     function buttonMeta(btn) {
         var parts = [];
         function push(v) {
             var s = normSpace(v);
-            if (s && parts.indexOf(s) === -1) parts.push(s);
+            if (s && !isVbBinding(s) && parts.indexOf(s) === -1) parts.push(s);
         }
         push(textOf(btn));
         var chain = getHostChain(btn, 6);
@@ -377,13 +381,17 @@
         var chain = getHostChain(el, 4);
         for (var i = 0; i < chain.length; i++) {
             var n = chain[i];
-            if (i > 0 && n.tagName && !/^OJ-(C-)?(BUTTON|INPUT|TEXT-AREA|SELECT)/i.test(n.tagName)) break;
-            if (n.disabled === true) return true;
-            if (n.getAttribute) {
+            if (i > 0 && n.tagName && !/^OJ-(C-|SP-)?(BUTTON|INPUT|TEXT-AREA|SELECT)/i.test(n.tagName)) break;
+            if (typeof n.disabled === 'boolean') {
+                if (n.disabled === true) return true;
+            } else if (n.getAttribute) {
                 var dAttr = n.getAttribute('disabled');
-                if (dAttr !== null && String(dAttr).toLowerCase() !== 'false') return true;
-                if (String(n.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return true;
+                if (dAttr !== null && !isVbBinding(dAttr)) {
+                    var low = String(dAttr).trim().toLowerCase();
+                    if (low === '' || low === 'true' || low === 'disabled') return true;
+                }
             }
+            if (n.getAttribute && String(n.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return true;
             if (n.classList && n.classList.contains('oj-disabled')) return true;
         }
         return false;
@@ -574,7 +582,7 @@
         var parts = [];
         function add(v) {
             var s = normSpace(v);
-            if (s && parts.indexOf(s) === -1) parts.push(s);
+            if (s && !isVbBinding(s) && parts.indexOf(s) === -1) parts.push(s);
         }
         if (!el) return parts;
         add(el.getAttribute && el.getAttribute('aria-label'));
