@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol <-> NB Panel API Bridge
 // @namespace    https://carol.autohero.com/
-// @version      1.0.4
+// @version      1.0.5
 // @description  Stellt Fahrzeugdaten (Fahrzeugname, VIN, Carol-Status, Position) aus Carol live im NB Panel bereit
 // @match        *://carol.autohero.com/*
 // @match        *://script.google.com/*
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var BRIDGE_VERSION = '1.0.4';
+  var BRIDGE_VERSION = '1.0.5';
   var KEY_HB = 'nbp_carol_hb_v1';
   var KEY_PING = 'nbp_carol_ping_v1';
   var KEY_REQ = 'nbp_carol_req_v1';
@@ -25,7 +25,7 @@
   var KEY_LOGS = 'nbp_carol_logs_v1';
   var KEY_CMD = 'nbp_carol_cmd_v1';
   var KEY_CAPTURED_Q = 'nbp_carol_captured_q_v2';
-  var KEY_BUILT_Q = 'nbp_carol_built_q_v4';
+  var KEY_BUILT_Q = 'nbp_carol_built_q_v5';
   var HB_ALIVE_MS = 180000;
   var CACHE_TTL_MS = 5 * 60 * 1000;
   var MAX_CACHE_ITEMS = 300;
@@ -182,12 +182,51 @@
     EXIT_CHECK: 'Exit Check',
     ENTRY_CHECK: 'Eingangscheck',
     QUALITY_CHECK: 'Qualitätskontrolle',
+    COST_CALCULATION: 'Kostenkalkulation',
     IN_TRANSIT: 'In Transport',
     EXTERNAL_WORKSHOP: 'Externe Werkstatt',
     EXTERNAL: 'Extern',
     B2A1: 'B2A1',
     BACK_TO_AUTO1: 'B2A1'
   };
+
+  var SPARE_STATUS_MAP = {
+    SPARE_PARTS_NOT_ORDERED: { label: 'Nicht bestellt', tone: 'red' },
+    NOT_ORDERED: { label: 'Nicht bestellt', tone: 'red' },
+    NO_SPARE_PARTS_ORDERED: { label: 'Nicht bestellt', tone: 'red' },
+    NO_SPARE_PART_ORDERED: { label: 'Nicht bestellt', tone: 'red' },
+    UNORDERED: { label: 'Nicht bestellt', tone: 'red' },
+    SPARE_PARTS_ORDERED: { label: 'Bestellt', tone: 'yellow' },
+    ORDERED: { label: 'Bestellt', tone: 'yellow' },
+    SPARE_PARTS_PARTIALLY_DELIVERED: { label: 'Teilweise geliefert', tone: 'orange' },
+    PARTIALLY_DELIVERED: { label: 'Teilweise geliefert', tone: 'orange' },
+    SPARE_PARTS_DELIVERED: { label: 'Geliefert', tone: 'blue' },
+    DELIVERED: { label: 'Geliefert', tone: 'blue' },
+    SPARE_PARTS_HANDED_OUT: { label: 'Ausgegeben', tone: 'green' },
+    HANDED_OUT: { label: 'Ausgegeben', tone: 'green' },
+    SPARE_PARTS_CANCELLED: { label: 'Storniert', tone: 'gray' },
+    CANCELLED: { label: 'Storniert', tone: 'gray' },
+    CANCELED: { label: 'Storniert', tone: 'gray' },
+    SPARE_PARTS_NOT_REQUIRED: { label: 'Nicht benötigt', tone: 'gray' },
+    NOT_REQUIRED: { label: 'Nicht benötigt', tone: 'gray' },
+    NOT_NEEDED: { label: 'Nicht benötigt', tone: 'gray' }
+  };
+
+  function mapSpareStatus(rawStatus) {
+    var s = String(rawStatus || '').trim();
+    if (!s) return { label: 'Offen', tone: 'gray' };
+    var key = s.toUpperCase().replace(/[\s-]+/g, '_');
+    if (SPARE_STATUS_MAP[key]) return SPARE_STATUS_MAP[key];
+    return { label: prettifyEnum(s), tone: 'gray' };
+  }
+
+  function cleanCarolComment(val) {
+    var s = String(val == null ? '' : val).replace(/\s+/g, ' ').trim();
+    if (!s || s === '-' || s === '–') return '';
+    if (/^keine\s+kommentare\s+verfügbar\.?$/i.test(s)) return '';
+    if (/^no\s+comments\s+available\.?$/i.test(s)) return '';
+    return s;
+  }
 
   function mapState(rawState) {
     var s = String(rawState || '').trim();
@@ -220,6 +259,14 @@
     return entry.data;
   }
 
+  function spareListHasCosts(list) {
+    if (!Array.isArray(list)) return false;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].costMinorUnits != null) return true;
+    }
+    return false;
+  }
+
   function writeCachedCar(data) {
     if (!data || !data.stockId) return;
     var sid = normStock(data.stockId);
@@ -242,6 +289,11 @@
       position: data.position || prev.position || '',
       mainWorkshop: data.mainWorkshop || prev.mainWorkshop || '',
       currentLocation: data.currentLocation || prev.currentLocation || '',
+      currencyCode: data.currencyCode || prev.currencyCode || 'EUR',
+      spareParts: Array.isArray(data.spareParts)
+        ? ((data.hasPa || spareListHasCosts(data.spareParts) || !spareListHasCosts(prev.spareParts)) ? data.spareParts : prev.spareParts)
+        : (Array.isArray(prev.spareParts) ? prev.spareParts : null),
+      hasPa: !!(data.hasPa || prev.hasPa),
       carolUrl: data.carolUrl || prev.carolUrl || '',
       fetchedAt: Date.now()
     };
@@ -391,7 +443,7 @@
         }
         if (!msg.force) {
           var cached = readCachedCar(sid);
-          if (cached && cached.vin && cached.stateLabel && cached.position && (cached.mainWorkshop || cached.currentLocation)) {
+          if (cached && cached.vin && cached.stateLabel && cached.position && (cached.mainWorkshop || cached.currentLocation) && Array.isArray(cached.spareParts)) {
             gmWrite(KEY_REQ, { id: reqId, stockId: sid, cached: true, ts: Date.now() });
             pushLog('ok', 'BRIDGE', 'Cache-Treffer für ' + sid, (cached.carName || '-') + ' · VIN ' + cached.vin + ' · ' + cached.stateLabel + ' · ' + cached.position);
             sendToPage({ source: 'nbp-carol-bridge', type: 'response', reqId: reqId, stockId: sid, ok: true, data: cached, fromBridgeCache: true }, e.source);
@@ -478,8 +530,9 @@
   var pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
   var OV_QUERY = 'query refurbishmentOverview($page: Int!, $pageSize: Int!, $filter: RefurbishmentOverviewFilter!) { refurbishmentOverview(page: $page, pageSize: $pageSize, filter: $filter) { items { id state vehicle { stockNumber } } } }';
-  var DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn daysInCurrentState daysSincePreparationStarted completedReason cancelReason beautyShotsTakenOn refurbishmentType location { id name } vehicleLocation { id name } partner { id name } currentPartnerWorkshopConnection { mainWorkshop { branchId name } } vehicle { stockNumber vin make model subModel } } }';
+  var DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn currencyCode daysInCurrentState daysSincePreparationStarted completedReason cancelReason beautyShotsTakenOn refurbishmentType location { id name } vehicleLocation { id name } partner { id name } currentPartnerWorkshopConnection { mainWorkshop { branchId name } } spareParts { damageSpareParts { refurbishmentServiceId serviceName comment part type status } vehicleServiceSpareParts { refurbishmentServiceId serviceName comment status } serviceWorkSpareParts { refurbishmentServiceId serviceName comment status } } vehicle { stockNumber vin make model subModel } } }';
   var MIN_DET_QUERY = 'query refurbishmentDetails($id: UUID!) { refurbishmentDetails(id: $id) { id refId state retailReady carPosition lastStateUpdatedOn createdOn vehicle { stockNumber vin make model subModel } } }';
+  var PA_QUERY = 'query entryCheckPostAuthorization($refurbishmentId: UUID!) { entryCheckPostAuthorization(refurbishmentId: $refurbishmentId) { id state items { id entityId entityType verified values { id sourceType state originalValue { payloadType ... on DamageTypePayload { area subArea partName typeName } ... on DamageServiceNamePayload { name type } ... on VehicleServiceNamePayload { name type } ... on ServiceBudgetPayload { budgetMinorUnits consumableCostMinorUnits sparePartCostMinorUnits } ... on ServiceCommentPayload { comment } ... on EcCommonPayload { sparePart { status comment lastStatusUpdatedOn } } } proposedValue { payloadType ... on DamageTypePayload { area subArea partName typeName } ... on DamageServiceNamePayload { name type } ... on VehicleServiceNamePayload { name type } ... on ServiceBudgetPayload { budgetMinorUnits consumableCostMinorUnits sparePartCostMinorUnits } ... on ServiceCommentPayload { comment } ... on EcCommonPayload { sparePart { status comment lastStatusUpdatedOn } } } } } } }';
 
   function readAuthData() {
     try {
@@ -859,7 +912,190 @@
     return parts.join(' ').trim();
   }
 
-  function extractCarData(det, ovItem, fallbackStockId) {
+  function paEffectiveVal(item) {
+    var vals = (item && item.values) || [];
+    var i;
+    for (i = 0; i < vals.length; i++) {
+      if (vals[i] && vals[i].sourceType === 'POST_AUTHORIZATION' && vals[i].proposedValue) {
+        return { payload: vals[i].proposedValue, state: vals[i].state };
+      }
+    }
+    for (i = 0; i < vals.length; i++) {
+      if (vals[i] && vals[i].sourceType === 'AUTHORIZATION' && vals[i].proposedValue) {
+        return { payload: vals[i].proposedValue, state: vals[i].state };
+      }
+    }
+    for (i = 0; i < vals.length; i++) {
+      var ecVal = vals[i];
+      if (ecVal && ecVal.sourceType === 'ENTRY_CHECK') {
+        if (item.verified && ecVal.proposedValue) return { payload: ecVal.proposedValue, state: ecVal.state };
+        if (ecVal.originalValue) return { payload: ecVal.originalValue, state: ecVal.state };
+        if (ecVal.proposedValue) return { payload: ecVal.proposedValue, state: ecVal.state };
+      }
+    }
+    return null;
+  }
+
+  function joinUniqueComments(list) {
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var c = cleanCarolComment(list[i]);
+      if (!c) continue;
+      var k = c.toLowerCase();
+      if (seen[k]) continue;
+      var covered = false;
+      for (var j = 0; j < out.length; j++) {
+        if (out[j].toLowerCase().indexOf(k) >= 0) { covered = true; break; }
+      }
+      if (covered) continue;
+      seen[k] = true;
+      out.push(c);
+    }
+    return out.join(' · ');
+  }
+
+  function extractSpareParts(detObj, paObj) {
+    var detSpare = detObj && detObj.spareParts;
+    var detRows = [];
+    var detById = {};
+    var groups = [
+      { key: 'damageSpareParts', cat: 'Schaden' },
+      { key: 'vehicleServiceSpareParts', cat: 'Fahrzeugservice' },
+      { key: 'serviceWorkSpareParts', cat: 'Wartung' }
+    ];
+    for (var g = 0; g < groups.length; g++) {
+      var arr = (detSpare && Array.isArray(detSpare[groups[g].key])) ? detSpare[groups[g].key] : [];
+      for (var a = 0; a < arr.length; a++) {
+        var row = arr[a];
+        if (!row) continue;
+        var entry = {
+          id: String(row.refurbishmentServiceId || ''),
+          service: String(row.serviceName || '').trim(),
+          part: String(row.part || '').trim(),
+          type: String(row.type || '').trim(),
+          comment: cleanCarolComment(row.comment),
+          status: String(row.status || '').trim(),
+          category: groups[g].cat
+        };
+        detRows.push(entry);
+        if (entry.id && !detById[entry.id]) detById[entry.id] = entry;
+      }
+    }
+
+    var result = [];
+    var usedIds = {};
+    var paItems = (paObj && Array.isArray(paObj.items)) ? paObj.items : [];
+    if (paItems.length) {
+      var byEntity = {};
+      var entityOrder = [];
+      for (var i = 0; i < paItems.length; i++) {
+        var it = paItems[i];
+        if (!it || !it.entityId) continue;
+        if (!byEntity[it.entityId]) {
+          byEntity[it.entityId] = [];
+          entityOrder.push(it.entityId);
+        }
+        byEntity[it.entityId].push(it);
+      }
+      for (var e = 0; e < entityOrder.length; e++) {
+        var entityId = entityOrder[e];
+        var eItems = byEntity[entityId];
+        var effMap = {};
+        for (var n = 0; n < eItems.length; n++) {
+          var eff = paEffectiveVal(eItems[n]);
+          if (eff && eff.payload && eff.payload.payloadType) {
+            effMap[eff.payload.payloadType] = eff;
+          }
+        }
+        var ecCommon = effMap.EC_COMMON_PAYLOAD;
+        if (!ecCommon || !ecCommon.payload || !ecCommon.payload.sparePart) continue;
+        var declined = false;
+        var ptKeys = Object.keys(effMap);
+        for (var p = 0; p < ptKeys.length; p++) {
+          var pt = ptKeys[p];
+          if (effMap[pt].state === 'DECLINED' && pt !== 'DAMAGE_CANCELLATION') {
+            declined = true;
+            break;
+          }
+        }
+        if (declined) continue;
+        var detMatch = detById[entityId] || null;
+        var nameEff = effMap.VEHICLE_SERVICE_NAME || effMap.DAMAGE_SERVICE_NAME;
+        var dmgEff = effMap.DAMAGE_TYPE;
+        var srvCommentEff = effMap.SERVICE_COMMENT;
+        var budgetEff = effMap.SERVICE_BUDGET;
+        var sp = ecCommon.payload.sparePart;
+        var serviceName = (nameEff && nameEff.payload && nameEff.payload.name ? String(nameEff.payload.name).trim() : '')
+          || (detMatch ? detMatch.service : '');
+        var partBits = [];
+        if (dmgEff && dmgEff.payload) {
+          if (dmgEff.payload.partName) partBits.push(String(dmgEff.payload.partName).trim());
+          if (dmgEff.payload.typeName) partBits.push(String(dmgEff.payload.typeName).trim());
+        } else if (detMatch && detMatch.part) {
+          partBits.push(detMatch.part);
+        }
+        var partLabel = partBits.filter(Boolean).join(' · ');
+        if (!serviceName && partLabel) {
+          serviceName = partLabel;
+          partLabel = '';
+        }
+        var comment = joinUniqueComments([
+          sp.comment,
+          srvCommentEff && srvCommentEff.payload ? srvCommentEff.payload.comment : '',
+          detMatch ? detMatch.comment : ''
+        ]);
+        var rawStatus = String(sp.status || (detMatch ? detMatch.status : '') || '').trim();
+        var mappedSt = mapSpareStatus(rawStatus);
+        var costVal = (budgetEff && budgetEff.payload && budgetEff.payload.sparePartCostMinorUnits != null && !isNaN(Number(budgetEff.payload.sparePartCostMinorUnits)))
+          ? Number(budgetEff.payload.sparePartCostMinorUnits)
+          : null;
+        usedIds[entityId] = true;
+        result.push({
+          id: entityId,
+          service: serviceName || 'Ersatzteil',
+          part: partLabel,
+          comment: comment,
+          status: rawStatus,
+          statusLabel: mappedSt.label,
+          statusTone: mappedSt.tone,
+          costMinorUnits: costVal,
+          lastStatusUpdatedOn: sp.lastStatusUpdatedOn || '',
+          category: detMatch ? detMatch.category : (dmgEff ? 'Schaden' : 'Service')
+        });
+      }
+    }
+
+    for (var d = 0; d < detRows.length; d++) {
+      var dr = detRows[d];
+      if (dr.id && usedIds[dr.id]) continue;
+      var dup = false;
+      for (var r = 0; r < result.length; r++) {
+        if (result[r].service && dr.service && result[r].service.toLowerCase() === dr.service.toLowerCase() && result[r].comment === dr.comment) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) continue;
+      var stMap = mapSpareStatus(dr.status);
+      result.push({
+        id: dr.id,
+        service: dr.service || dr.part || 'Ersatzteil',
+        part: (dr.service && dr.part && dr.service !== dr.part) ? dr.part : '',
+        comment: dr.comment,
+        status: dr.status,
+        statusLabel: stMap.label,
+        statusTone: stMap.tone,
+        costMinorUnits: null,
+        lastStatusUpdatedOn: '',
+        category: dr.category
+      });
+    }
+
+    return result;
+  }
+
+  function extractCarData(det, ovItem, fallbackStockId, paObj) {
     var merged = Object.assign({}, ovItem || {}, det || {});
     if (ovItem && ovItem.vehicle && det && det.vehicle) {
       merged.vehicle = Object.assign({}, ovItem.vehicle, det.vehicle);
@@ -989,6 +1225,9 @@
       position: position,
       mainWorkshop: mainWorkshop,
       currentLocation: currentLocation,
+      currencyCode: strVal(merged.currencyCode) || 'EUR',
+      spareParts: extractSpareParts(det, paObj),
+      hasPa: !!paObj,
       carolUrl: carolUrl,
       fetchedAt: Date.now()
     };
@@ -1051,9 +1290,18 @@
     }
 
     var detData = null;
+    var paData = null;
     if (item && item.id) {
       var detSpec = getDetailsQuery();
-      var detRes = await gqlSelfHealing('refurbishmentDetails', detSpec.query, { id: item.id });
+      var both = await Promise.all([
+        gqlSelfHealing('refurbishmentDetails', detSpec.query, { id: item.id }),
+        gqlRaw('entryCheckPostAuthorization', PA_QUERY, { refurbishmentId: item.id }).catch(function () { return null; })
+      ]);
+      var detRes = both[0];
+      var paRes = both[1];
+      if (paRes && paRes.json && paRes.json.data && paRes.json.data.entryCheckPostAuthorization) {
+        paData = paRes.json.data.entryCheckPostAuthorization;
+      }
       if (detRes && detRes.data && detRes.data.refurbishmentDetails) {
         detData = detRes.data.refurbishmentDetails;
         if (detSpec.source === 'builtin' && detRes.query) {
@@ -1070,6 +1318,7 @@
           ' · carPosition=' + (detData.carPosition || '-') +
           ' · retailReady=' + String(detData.retailReady) +
           ' · lastStateUpdatedOn=' + (detData.lastStateUpdatedOn || '-') +
+          ' · pa=' + (paData && paData.items ? paData.items.length + ' items' : 'none') +
           (detRes.pruned && detRes.pruned.length ? ' · pruned=' + detRes.pruned.join(',') : '')
         );
       } else {
@@ -1087,13 +1336,13 @@
       }
     }
 
-    var info = extractCarData(detData, item, sid);
+    var info = extractCarData(detData, item, sid, paData);
     var saved = writeCachedCar(info);
     pushLog(
       'ok',
       'CAROL',
       'Lookup erfolgreich: ' + sid + (info.carName ? ' · ' + info.carName : ''),
-      'VIN=' + (info.vin || '-') + ' · Ref=' + (info.refurbNumber || '-') + ' · Status=' + (info.stateLabel || info.state || '-') + ' · Pos=' + (info.position || '-') + ' · Standort=' + (info.mainWorkshop || info.currentLocation || '-')
+      'VIN=' + (info.vin || '-') + ' · Ref=' + (info.refurbNumber || '-') + ' · Status=' + (info.stateLabel || info.state || '-') + ' · Pos=' + (info.position || '-') + ' · Standort=' + (info.mainWorkshop || info.currentLocation || '-') + ' · Ersatzteile=' + (info.spareParts ? info.spareParts.length : 0)
     );
     return saved || info;
   }
@@ -1124,7 +1373,7 @@
     try {
       if (!req.force) {
         var cached = readCachedCar(sid);
-        if (cached && cached.vin && cached.stateLabel && cached.position && (cached.mainWorkshop || cached.currentLocation)) {
+        if (cached && cached.vin && cached.stateLabel && cached.position && (cached.mainWorkshop || cached.currentLocation) && Array.isArray(cached.spareParts)) {
           pushLog('ok', 'CAROL', 'Cache-Treffer (Carol-Tab) für ' + sid);
           storeResponse(req.id, sid, true, cached, '');
           return;
