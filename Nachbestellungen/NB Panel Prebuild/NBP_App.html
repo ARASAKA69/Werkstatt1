@@ -69,6 +69,17 @@
         <div id="drawerSub" class="muted small"></div>
       </div>
       <div class="drawer-head-right">
+        <div id="drawerNav" class="drawer-nav hidden" aria-label="Bestellung wechseln">
+          <button id="drawerPrev" class="drawer-nav-btn" type="button" title="Vorherige Bestellung (←)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+            <span class="drawer-nav-lbl">Vorherige Bestellung</span>
+          </button>
+          <span id="drawerNavPos" class="drawer-nav-pos"></span>
+          <button id="drawerNext" class="drawer-nav-btn" type="button" title="Nächste Bestellung (→)">
+            <span class="drawer-nav-lbl">Nächste Bestellung</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+        </div>
         <div id="drawerCarolHead" class="drawer-carol-head"></div>
         <button id="drawerClose" class="btn ghost icon" type="button">✕</button>
       </div>

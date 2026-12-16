@@ -6,6 +6,8 @@
     nbFilter: { q: "", group: "", art: "", haendler: "", besteller: "", openOnly: true, sort: "daysOpen", dir: -1 },
     secFilter: {},
     drawer: null,
+    bgList: null,
+    drawerList: null,
     busy: false,
     writes: 0,
     writeSeq: 0,
@@ -864,7 +866,105 @@
     return h + "</tbody></table></div></div>";
   }
 
+  function captureBgList(type, secKey, rows) {
+    S.bgList = {
+      type: type,
+      sec: secKey || "",
+      items: (rows || []).map(function (r) {
+        return { entryId: r.entryId || "", row: r.row };
+      })
+    };
+  }
+
+  function findInList(list, entryId, row) {
+    if (!list || !list.items) return -1;
+    for (var i = 0; i < list.items.length; i++) {
+      var it = list.items[i];
+      if (entryId ? it.entryId === entryId : it.row === row) return i;
+    }
+    return -1;
+  }
+
+  function resolveDrawerTarget(delta) {
+    var dl = S.drawerList;
+    if (!dl || !dl.items || dl.index < 0) return null;
+    var sec = dl.type === "input" ? sectionByKey(dl.sec) : null;
+    if (dl.type === "input" && !sec) return null;
+    for (var i = dl.index + delta; i >= 0 && i < dl.items.length; i += delta) {
+      var it = dl.items[i];
+      var rec = dl.type === "nb" ? findNb(it.entryId, it.row) : findInput(sec, it.entryId, it.row);
+      if (rec) return { index: i, item: rec, sec: sec };
+    }
+    return null;
+  }
+
+  function updateDrawerNav() {
+    var box = $("drawerNav");
+    if (!box) return;
+    var dl = S.drawerList;
+    if (!dl || !dl.items || dl.items.length <= 1 || dl.index < 0) {
+      box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    var pos = $("drawerNavPos");
+    if (pos) pos.textContent = (dl.index + 1) + " / " + dl.items.length;
+    var prev = resolveDrawerTarget(-1);
+    var next = resolveDrawerTarget(1);
+    var pBtn = $("drawerPrev");
+    var nBtn = $("drawerNext");
+    if (pBtn) {
+      pBtn.disabled = !prev;
+      var pSid = prev ? (dl.type === "nb" ? prev.item.f.stockId : prev.item.stockId) : "";
+      pBtn.title = prev ? ("Vorherige Bestellung: " + pSid + " (←)") : "Keine vorherige Bestellung";
+    }
+    if (nBtn) {
+      nBtn.disabled = !next;
+      var nSid = next ? (dl.type === "nb" ? next.item.f.stockId : next.item.stockId) : "";
+      nBtn.title = next ? ("Nächste Bestellung: " + nSid + " (→)") : "Keine nächste Bestellung";
+    }
+  }
+
+  function syncDrawerList(type, secKey, entryId, row, keepList) {
+    if (keepList && S.drawerList && S.drawerList.type === type && (type !== "input" || S.drawerList.sec === (secKey || ""))) {
+      var keptIdx = findInList(S.drawerList, entryId, row);
+      if (keptIdx >= 0) S.drawerList.index = keptIdx;
+    } else if (S.bgList && S.bgList.type === type && (type !== "input" || S.bgList.sec === (secKey || ""))) {
+      var idx = findInList(S.bgList, entryId, row);
+      if (idx >= 0) {
+        S.drawerList = {
+          type: S.bgList.type,
+          sec: S.bgList.sec,
+          items: S.bgList.items.slice(),
+          index: idx
+        };
+      } else {
+        S.drawerList = null;
+      }
+    } else {
+      S.drawerList = null;
+    }
+    updateDrawerNav();
+  }
+
+  function hasDirty(root) {
+    var r = typeof root === "string" ? $(root) : root;
+    if (!r) return false;
+    return !!r.querySelector("[data-dirty='1']");
+  }
+
+  function stepDrawer(delta) {
+    if (!S.drawer || !S.drawerList) return;
+    var hit = resolveDrawerTarget(delta);
+    if (!hit) return;
+    if (hasDirty("drawerBody") && !window.confirm("Ungespeicherte Änderungen verwerfen und zur anderen Bestellung wechseln?")) return;
+    S.drawerList.index = hit.index;
+    if (S.drawerList.type === "nb") openNb(hit.item, false, true);
+    else openInput(hit.sec, hit.item, false, true);
+  }
+
   function bindNbRows(rows) {
+    captureBgList("nb", "", rows);
     var trs = $("view").querySelectorAll("tbody tr[data-i]");
     for (var i = 0; i < trs.length; i++) {
       trs[i].onclick = function () { openNb(rows[Number(this.getAttribute("data-i"))]); };
@@ -1098,7 +1198,7 @@
     var sid = normStock(stockId);
     if (!sid) return;
     var cached = CAROL.cache[sid];
-    if (!force && cached && (Date.now() - (cached.fetchedAt || 0)) < CAROL_TTL_MS) {
+    if (!force && cached && (Date.now() - (cached.fetchedAt || 0)) < CAROL_TTL_MS && Array.isArray(cached.spareParts)) {
       addCarolLog("info", "PANEL", "Panel-Cache verwendet für " + sid, (cached.carName || "-") + " · VIN " + (cached.vin || "-"));
       return;
     }
@@ -1145,7 +1245,159 @@
     return "<span class=\"" + cls + "\">" + esc(pos) + "</span>";
   }
 
-  function carolSectionInnerHtml(stockId) {
+  function formatMinorCost(minorUnits, currencyCode) {
+    if (minorUnits == null || isNaN(Number(minorUnits))) return "–";
+    var val = Number(minorUnits) / 100;
+    var sym = (!currencyCode || currencyCode === "EUR") ? "€" : currencyCode;
+    return val.toFixed(2).replace(".", ",") + " " + sym;
+  }
+
+  function parsePriceCents(raw) {
+    var s = String(raw == null ? "" : raw).replace(/[^0-9,.\-]/g, "").trim();
+    if (!s) return null;
+    if (s.indexOf(",") >= 0 && s.indexOf(".") >= 0) {
+      if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+      else s = s.replace(/,/g, "");
+    } else if (s.indexOf(",") >= 0) {
+      s = s.replace(",", ".");
+    }
+    var n = parseFloat(s);
+    if (isNaN(n) || n <= 0) return null;
+    return Math.round(n * 100);
+  }
+
+  function extractArtTokens(raw) {
+    var s = String(raw == null ? "" : raw).trim();
+    if (!s) return [];
+    var parts = s.split(/(?:\/\/|[,;\n/+])+/);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var tok = parts[i].replace(/[^A-Z0-9]/gi, "").toUpperCase();
+      if (tok.length >= 4 && out.indexOf(tok) < 0) out.push(tok);
+    }
+    return out;
+  }
+
+  function evalSpareMatch(sp, preisRaw, artRaw) {
+    var nbCents = parsePriceCents(preisRaw);
+    var tokens = extractArtTokens(artRaw);
+    var hasPrice = nbCents !== null;
+    var hasArt = tokens.length > 0;
+    if (!hasPrice && !hasArt) return { level: "none", label: "" };
+    var isOther = String(sp.service || "").trim().toUpperCase() === "OTHER";
+    var priceHit = hasPrice && sp.costMinorUnits != null && Math.abs(Math.round(Number(sp.costMinorUnits)) - nbCents) <= 2;
+    var hay = String((sp.comment || "") + " " + (sp.service || "") + " " + (sp.part || "")).replace(/[^A-Z0-9]/gi, "").toUpperCase();
+    var artHit = false;
+    if (hasArt) {
+      for (var i = 0; i < tokens.length; i++) {
+        if (hay.indexOf(tokens[i]) >= 0) { artHit = true; break; }
+      }
+    }
+    if (priceHit) {
+      return { level: "full", label: (artHit || isOther) ? "✓ Eingetragen" : "✓ Preis" };
+    }
+    if (artHit) {
+      if (hasPrice) return { level: "partial", label: "≈ Artikelnr. · Preis abweichend" };
+      return { level: "full", label: "✓ Artikelnr." };
+    }
+    return { level: "none", label: "" };
+  }
+
+  function currentNbMatchContext(sid, useDom) {
+    var ctx = { active: false, preis: "", art: "", entryId: "", others: [] };
+    if (S.drawer && S.drawer.type === "nb") {
+      var nbRow = findNb(S.drawer.entryId, S.drawer.row);
+      var pEl = useDom ? $("nb_preis") : null;
+      var aEl = useDom ? $("nb_artikelnummer") : null;
+      ctx.active = true;
+      ctx.entryId = (nbRow && nbRow.entryId) || S.drawer.entryId || "";
+      ctx.preis = pEl ? pEl.value : ((nbRow && nbRow.f && nbRow.f.preis) || "");
+      ctx.art = aEl ? aEl.value : ((nbRow && nbRow.f && nbRow.f.artikelnummer) || "");
+    }
+    if (S.data && S.data.nb && S.data.nb.rows) {
+      S.data.nb.rows.forEach(function (row) {
+        if (normStock(row.f.stockId) !== sid) return;
+        if (ctx.entryId && row.entryId === ctx.entryId) return;
+        if (row.f.preis || row.f.artikelnummer) {
+          ctx.others.push({ preis: row.f.preis || "", art: row.f.artikelnummer || "", ersatzteil: row.f.ersatzteil || "" });
+        }
+      });
+    }
+    return ctx;
+  }
+
+  function carolSparePartsHtml(sid, info, loading, useDom) {
+    var list = Array.isArray(info.spareParts) ? info.spareParts : null;
+    var cur = info.currencyCode || "EUR";
+    var ctx = currentNbMatchContext(sid, useDom);
+    var hasLeftCriteria = ctx.active && (parsePriceCents(ctx.preis) !== null || extractArtTokens(ctx.art).length > 0);
+    var sumMinor = 0;
+    var hasAnyCost = false;
+    var anyFull = false;
+    var anyPartial = false;
+    var rowsMeta = [];
+    if (list) {
+      for (var i = 0; i < list.length; i++) {
+        var sp = list[i];
+        if (sp.costMinorUnits != null && !isNaN(Number(sp.costMinorUnits))) {
+          sumMinor += Number(sp.costMinorUnits);
+          hasAnyCost = true;
+        }
+        var m = ctx.active ? evalSpareMatch(sp, ctx.preis, ctx.art) : { level: "none", label: "" };
+        if (m.level === "full") anyFull = true;
+        else if (m.level === "partial") anyPartial = true;
+        var otherHit = false;
+        if (m.level === "none" && ctx.others.length) {
+          for (var j = 0; j < ctx.others.length; j++) {
+            if (evalSpareMatch(sp, ctx.others[j].preis, ctx.others[j].art).level === "full") {
+              otherHit = true;
+              break;
+            }
+          }
+        }
+        rowsMeta.push({ sp: sp, match: m, otherHit: otherHit });
+      }
+    }
+    var h = "<div class=\"carol-sp-box\"><div class=\"carol-sp-head\"><div class=\"carol-sp-title\"><span>Ersatzteile</span>";
+    if (list) h += "<span class=\"carol-sp-cnt\">" + list.length + "</span>";
+    if (list && hasLeftCriteria) {
+      if (anyFull) h += "<span class=\"carol-sp-match ok\">✓ In Carol eingetragen</span>";
+      else if (anyPartial) h += "<span class=\"carol-sp-match partial\">≈ Preis abweichend in Carol</span>";
+      else h += "<span class=\"carol-sp-match miss\">! Fehlt in Carol</span>";
+    }
+    h += "</div>";
+    if (hasAnyCost) h += "<span class=\"carol-sp-sum\">Gesamt " + esc(formatMinorCost(sumMinor, cur)) + "</span>";
+    h += "</div>";
+    if (!list) {
+      h += "<div class=\"carol-sp-empty\">" + (loading ? "Lade Ersatzteile aus Carol…" : "Ersatzteile noch nicht geladen — ↻ klicken.") + "</div></div>";
+      return h;
+    }
+    if (!list.length) {
+      h += "<div class=\"carol-sp-empty\">Keine Ersatzteile in Carol hinterlegt.</div></div>";
+      return h;
+    }
+    h += "<div class=\"carol-sp-wrap\"><table class=\"carol-sp-tbl\"><thead><tr><th>Leistung</th><th>Kommentar</th><th>Status</th><th class=\"num\">Ersatzteilkosten</th></tr></thead><tbody>";
+    for (var k = 0; k < rowsMeta.length; k++) {
+      var rm = rowsMeta[k];
+      var s = rm.sp;
+      var trCls = rm.match.level === "full" ? "sp-match" : rm.match.level === "partial" ? "sp-partial" : (rm.otherHit ? "sp-match-other" : "");
+      h += "<tr" + (trCls ? " class=\"" + trCls + "\"" : "") + ">";
+      h += "<td><div class=\"sp-srv\">" + esc(s.service || "–") + "</div>";
+      if (s.part && s.part !== s.service) h += "<div class=\"sp-part\">" + esc(s.part) + "</div>";
+      if (rm.match.level === "full") h += "<span class=\"sp-tag ok\">" + esc(rm.match.label) + "</span>";
+      else if (rm.match.level === "partial") h += "<span class=\"sp-tag partial\">" + esc(rm.match.label) + "</span>";
+      else if (rm.otherHit) h += "<span class=\"sp-tag other\">✓ Weitere NB</span>";
+      h += "</td>";
+      h += "<td class=\"sp-comm\">" + (s.comment ? esc(s.comment) : "<span class=\"muted\">–</span>") + "</td>";
+      h += "<td><span class=\"carol-sp-st c-" + esc(s.statusTone || "gray") + "\">" + esc(s.statusLabel || s.status || "–") + "</span></td>";
+      h += "<td class=\"num sp-cost\">" + esc(formatMinorCost(s.costMinorUnits, cur)) + "</td>";
+      h += "</tr>";
+    }
+    h += "</tbody></table></div></div>";
+    return h;
+  }
+
+  function carolSectionInnerHtml(stockId, useDom) {
     var sid = normStock(stockId);
     var info = CAROL.cache[sid];
     var loading = !!CAROL.loading[sid];
@@ -1175,6 +1427,7 @@
       h += kv(pairs, true);
       if (loading) h += "<div class=\"muted small\" style=\"margin-top:6px\">Aktualisiere aus Carol…</div>";
       h += "</div>";
+      h += carolSparePartsHtml(sid, info, loading, useDom);
       return h;
     }
     if (loading) {
@@ -1213,7 +1466,7 @@
     var headEl = $("drawerCarolHead");
     if (headEl) headEl.innerHTML = info ? carolBadgesHtml(info) : (loading ? "<span class=\"vin-loading\">Carol…</span>" : "");
     var secEl = $("drawerCarolSec");
-    if (secEl) secEl.innerHTML = carolSectionInnerHtml(sid);
+    if (secEl) secEl.innerHTML = carolSectionInnerHtml(sid, true);
   }
 
   function updateNewStockPreview(stockId) {
@@ -1273,19 +1526,21 @@
   function closeDrawer() {
     S.drawer = null;
     S.drawerStock = "";
+    S.drawerList = null;
     $("drawer").classList.add("hidden");
     $("drawerBack").classList.add("hidden");
+    updateDrawerNav();
   }
   function reopenDrawer() {
     var dr = S.drawer;
     if (!dr) return;
     if (dr.type === "nb") {
       var r = findNb(dr.entryId, dr.row);
-      if (r) openNb(r, true); else closeDrawer();
+      if (r) openNb(r, true, true); else closeDrawer();
     } else if (dr.type === "input") {
       var sec = sectionByKey(dr.sec);
       var x = sec ? findInput(sec, dr.entryId, dr.row) : null;
-      if (x) openInput(sec, x, true); else closeDrawer();
+      if (x) openInput(sec, x, true, true); else closeDrawer();
     }
   }
   function findNb(eid, row) {
@@ -1390,8 +1645,9 @@
     for (var i = 0; i < tas.length; i++) autoGrow(tas[i]);
   }
 
-  function openNb(r, keep) {
+  function openNb(r, keep, keepList) {
     S.drawer = { type: "nb", entryId: r.entryId, row: r.row };
+    syncDrawerList("nb", "", r.entryId, r.row, keepList);
     var d = S.data;
     var opts = d.nb.options || {};
     var h = "<div class=\"dgrid\"><div class=\"dcol\">";
@@ -1415,13 +1671,14 @@
     h += "<div class=\"form-actions\">";
     if (norm(r.f.art).indexOf("exit mechanik") >= 0) h += "<div class=\"muted small grow\">Exit Mechanik: Preis, Cost Gate, Carol und Status werden nach Input Exit übernommen.</div>";
     h += "<button type=\"button\" class=\"btn\" id=\"nbSave\">Speichern</button></div>";
-    h += "</div></div><div class=\"dcol\">";
-
-    h += "<div class=\"sec\" id=\"drawerCarolSec\">" + carolSectionInnerHtml(r.f.stockId) + "</div>";
+    h += "</div>";
     if (d.nb.nbcLabels.length) {
       var p = d.nb.nbcLabels.map(function (l, j) { return [l, r.nbc[j]]; });
       h += "<div class=\"sec\"><h4>NBC <span class=\"badge-ro\">nur Info</span></h4>" + kv(p, true) + "</div>";
     }
+    h += "</div><div class=\"dcol\">";
+
+    h += "<div class=\"sec\" id=\"drawerCarolSec\">" + carolSectionInnerHtml(r.f.stockId) + "</div>";
     if (d.nb.extraLabels.length) {
       var p2 = d.nb.extraLabels.map(function (l, j) { return [l, r.extra[j]]; }).filter(function (x) { return x[1]; });
       if (p2.length) h += "<div class=\"sec\"><h4>Weitere Spalten <span class=\"badge-ro\">nur Info</span></h4>" + kv(p2, true) + "</div>";
@@ -1664,6 +1921,7 @@
       }, 200);
     };
     $("sEt").onchange = function () { f.et = this.value; var k = snapshotNew(); renderSection(key); restoreNew(k); };
+    captureBgList("input", sec.key, rows);
     var trs = $("view").querySelectorAll("tbody tr[data-i]");
     for (var i = 0; i < trs.length; i++) {
       trs[i].onclick = function () { openInput(sec, rows[Number(this.getAttribute("data-i"))]); };
@@ -1731,8 +1989,9 @@
     return "";
   }
 
-  function openInput(sec, r, keep) {
+  function openInput(sec, r, keep, keepList) {
     S.drawer = { type: "input", sec: sec.key, entryId: r.entryId, row: r.row };
+    syncDrawerList("input", sec.key, r.entryId, r.row, keepList);
     var h = "<div class=\"dgrid\"><div class=\"dcol\">";
     h += "<div class=\"sec\"><h4>Bearbeiten</h4>" + inputFormHtml(sec, "ed_", r, false) + "</div>";
     h += "</div><div class=\"dcol\">";
@@ -1824,11 +2083,21 @@
   try { setSide(localStorage.getItem("nbp_side") === "1"); } catch (e) {}
   $("drawerClose").onclick = closeDrawer;
   $("drawerBack").onclick = closeDrawer;
+  if ($("drawerPrev")) $("drawerPrev").onclick = function () { stepDrawer(-1); };
+  if ($("drawerNext")) $("drawerNext").onclick = function () { stepDrawer(1); };
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
       if (CAROL.logOpen) closeCarolLog();
       else closeDrawer();
+      return;
     }
+    if (!S.drawer || CAROL.logOpen) return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    var tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
+    var editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable);
+    if (editing && !e.altKey) return;
+    e.preventDefault();
+    stepDrawer(e.key === "ArrowLeft" ? -1 : 1);
   });
 
   window.addEventListener("message", function (e) {
@@ -1930,6 +2199,9 @@
   });
   document.addEventListener("input", function (e) {
     if (e.target && e.target.classList && e.target.classList.contains("grow-ta")) autoGrow(e.target);
+    if (e.target && (e.target.id === "nb_preis" || e.target.id === "nb_artikelnummer") && S.drawer && S.drawer.type === "nb" && S.drawerStock) {
+      updateDrawerCarol(S.drawerStock);
+    }
   });
   document.addEventListener("input", markDirty, true);
   document.addEventListener("change", markDirty, true);
