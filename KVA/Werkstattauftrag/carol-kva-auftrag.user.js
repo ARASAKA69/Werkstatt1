@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.14
+// @version      1.7.15
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.14';
+  var VER = '1.7.15';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -1757,24 +1757,30 @@
       return;
     }
     payload.secret = BRIDGE_SECRET;
+    var done = false;
+    function finish(res) {
+      if (done) return;
+      done = true;
+      cb(res);
+    }
     GM_xmlhttpRequest({
       method: 'POST',
       url: url,
-      timeout: timeout || 0,
-      ontimeout: function () { cb({ success: false, message: 'Zeitüberschreitung' }); },
-      onabort: function () { cb({ success: false, message: 'Abgebrochen' }); },
+      timeout: timeout > 0 ? timeout : 90000,
+      ontimeout: function () { finish({ success: false, message: 'Zeitüberschreitung' }); },
+      onabort: function () { finish({ success: false, message: 'Abgebrochen' }); },
       data: JSON.stringify(payload),
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       onload: function (res) {
         try {
           var parsed = JSON.parse(res.responseText);
-          cb(parsed);
+          finish(parsed);
         } catch (e) {
-          cb({ success: false, message: 'Ungültige Server-Antwort (HTTP ' + res.status + ')' });
+          finish({ success: false, message: 'Ungültige Server-Antwort (HTTP ' + res.status + ')' });
         }
       },
       onerror: function () {
-        cb({ success: false, message: 'Netzwerkfehler beim Aufruf des Apps Script Backends' });
+        finish({ success: false, message: 'Netzwerkfehler beim Aufruf des Apps Script Backends' });
       }
     });
   }
@@ -1792,7 +1798,7 @@
         }
         renderHud();
       }
-    });
+    }, 30000);
   }
 
   function b64ToUint8Array(b64) {
@@ -2420,20 +2426,35 @@
           state._orderedParts = ordered;
         }
 
+        var issues = [];
+        if (res.driveSaved === false) {
+          issues.push('Drive-Upload fehlgeschlagen' + (res.driveError ? ': ' + res.driveError : ''));
+        }
+        if (payload.runUebertrag && res.uebertrag && !res.uebertrag.success) {
+          issues.push('Übertrag fehlgeschlagen' + (res.uebertrag.message ? ': ' + res.uebertrag.message : ''));
+        }
+
         state.busy = false;
         renderHud();
-        setHudStatus(
-          'ok',
-          'Fertig! ' + res.fileName + ' im Drive gespeichert'
-            + (state.autoUploadPdf ? ', in Carol hochgeladen' : '')
-            + (state.autoOrderParts ? (state._orderedParts ? ' & ' + state._orderedParts + ' Ersatzteil(e) auf Bestellt gesetzt.' : ' & Nachautorisierung abgeschlossen.') : '.')
-        );
+        if (issues.length) {
+          setHudStatus('err', res.fileName + ' erstellt, aber: ' + issues.join(' | '));
+        } else {
+          setHudStatus(
+            'ok',
+            'Fertig! ' + res.fileName + ' im Drive gespeichert'
+              + (state.autoUploadPdf ? ', in Carol hochgeladen' : '')
+              + (state.autoOrderParts ? (state._orderedParts ? ' & ' + state._orderedParts + ' Ersatzteil(e) auf Bestellt gesetzt.' : ' & Nachautorisierung abgeschlossen.') : '.')
+          );
+        }
       } catch (stepErr) {
         state.busy = false;
         renderHud();
-        setHudStatus('err', 'PDF im Drive gespeichert, aber Carol-Schritt meldet: ' + (stepErr.message || stepErr));
+        var prefix = res.driveSaved === false
+          ? 'Auftrag erstellt (Drive-Fehler: ' + (res.driveError || 'unbekannt') + ')'
+          : 'PDF im Drive gespeichert';
+        setHudStatus('err', prefix + ', aber Carol-Schritt meldet: ' + (stepErr.message || stepErr));
       }
-    });
+    }, 120000);
   }
 
   function openDiagnostic() {
@@ -2970,7 +2991,7 @@
       callBackend({ action: 'reset' }, function (res) {
         if (res && res.success) setHudStatus('ok', 'Sheet wurde zurückgesetzt.');
         else setHudStatus('err', (res && res.message) || 'Fehler beim Reset.');
-      });
+      }, 30000);
     });
   }
 
