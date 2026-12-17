@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.15
+// @version      1.8.0
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,13 +16,17 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.15';
+  var VER = '1.8.0';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
   var DEFAULT_WEB_APP_URL = '';
   var BRIDGE_SECRET = 'ARASAKA69';
   var STORE_URL_KEY = 'kva_wa_webapp_url_v1';
+  var STORE_ORDERER_KEY = 'kva_wa_orderer_v1';
+  var STORE_SHEET_KEY = 'kva_wa_sheet_id_v1';
+  var STORE_SHEET_NAME_KEY = 'kva_wa_sheet_name_v1';
+  var STORE_RUN_LOG_KEY = 'kva_wa_run_log_v1';
   var STORE_META_KEY = 'kva_wa_meta_cache_v3';
   var STORE_CATALOG_KEY = 'kva_wa_carol_codes_v1';
   var STORE_LABELS_KEY = 'kva_wa_carol_labels_v1';
@@ -188,7 +192,8 @@
   var state = {
     open: false,
     showSettings: false,
-    meta: loadCachedMeta() || FALLBACK_META,
+    meta: FALLBACK_META,
+    sheetValidation: { status: 'idle', sheetId: '', sheetName: '', error: '' },
     stockId: '',
     modell: '',
     vin: '',
@@ -212,6 +217,11 @@
     autoUploadPdf: true,
     autoOrderParts: true,
     runUebertrag: false,
+    orderReifenSeng: false,
+    orderN4Parts: false,
+    runLog: null,
+    statusMode: '',
+    statusMsg: '',
     busy: false,
     refId: '',
     scanId: 0,
@@ -245,18 +255,261 @@
     } catch (e2) {}
   }
 
+  function extractSheetId(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    var m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,80})/);
+    if (m) return m[1];
+    if (/^[a-zA-Z0-9_-]{20,80}$/.test(s)) return s;
+    return '';
+  }
+
   function getWebAppUrl() {
     return String(getStored(STORE_URL_KEY, DEFAULT_WEB_APP_URL) || '').trim();
   }
 
-  function loadCachedMeta() {
+  function getOrderer() {
+    return String(getStored(STORE_ORDERER_KEY, '') || '').trim();
+  }
+
+  function getPersonalSheetRaw() {
+    return String(getStored(STORE_SHEET_KEY, '') || '').trim();
+  }
+
+  function getPersonalSheetId() {
+    return extractSheetId(getPersonalSheetRaw());
+  }
+
+  function getPersonalSheetName() {
+    if (state.sheetValidation && state.sheetValidation.status === 'ok' && state.sheetValidation.sheetName) {
+      return state.sheetValidation.sheetName;
+    }
+    return String(getStored(STORE_SHEET_NAME_KEY, '') || '').trim();
+  }
+
+  function profileMissing() {
+    return !getWebAppUrl() || !getOrderer() || !getPersonalSheetId();
+  }
+
+  function profileReady() {
+    var sheetId = getPersonalSheetId();
+    return !!getWebAppUrl() && !!getOrderer() && !!sheetId
+      && state.sheetValidation.status === 'ok'
+      && state.sheetValidation.sheetId === sheetId;
+  }
+
+  function effectiveRunUebertrag() {
+    return !!(state.runUebertrag || state.orderReifenSeng || state.orderN4Parts);
+  }
+
+  function loadCachedMeta(sheetId) {
+    var id = sheetId || getPersonalSheetId();
+    if (!id) return null;
     try {
-      var raw = getStored(STORE_META_KEY, '');
+      var raw = getStored(STORE_META_KEY + '_' + id, '');
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       if (parsed && parsed.workItems && parsed.dItems && parsed.parts && parsed.parts.length >= 40) return parsed;
     } catch (e) {}
     return null;
+  }
+
+  state.meta = loadCachedMeta() || FALLBACK_META;
+
+  function nowTimeStamp() {
+    var d = new Date();
+    function pad(n) { return n < 10 ? '0' + n : String(n); }
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function buildRunSteps(opts) {
+    var steps = [
+      { id: 'sheet_pdf', label: 'Werkstattauftrag & PDF erstellen', status: 'pending', time: '', detail: '' },
+      { id: 'drive', label: 'PDF im Google Drive speichern', status: 'pending', time: '', detail: '' }
+    ];
+    if (opts.runUebertrag) {
+      steps.push({ id: 'nachtrag', label: 'Übertrag ins Nachtrag-Sheet', status: 'pending', time: '', detail: '' });
+    }
+    if (opts.orderReifenSeng) {
+      steps.push({ id: 'seng', label: 'Reifen bei Reifen Seng eintragen', status: 'pending', time: '', detail: '' });
+    }
+    if (opts.orderN4Parts) {
+      steps.push({ id: 'n4parts', label: 'N4Parts-Warenkorb automatisch bestellen', status: 'pending', time: '', detail: '' });
+    }
+    if (opts.autoUploadPdf) {
+      steps.push({ id: 'carol_pdf', label: 'PDF in Carol hochladen', status: 'pending', time: '', detail: '' });
+    }
+    if (opts.autoOrderParts) {
+      steps.push({ id: 'carol_parts', label: 'Ersatzteile auf Bestellt & abschließen', status: 'pending', time: '', detail: '' });
+    }
+    return steps;
+  }
+
+  function calcRunProgress(run) {
+    var steps = (run && Array.isArray(run.steps)) ? run.steps : [];
+    var total = steps.length;
+    var done = 0;
+    var ok = 0;
+    var err = 0;
+    var open = 0;
+    var running = 0;
+    steps.forEach(function (s) {
+      if (s.status === 'ok') { done++; ok++; }
+      else if (s.status === 'err') { done++; err++; }
+      else if (s.status === 'open') { done++; open++; }
+      else if (s.status === 'running') { running++; }
+    });
+    return {
+      total: total,
+      done: done,
+      ok: ok,
+      err: err,
+      open: open,
+      running: running,
+      percent: total ? Math.round((done / total) * 100) : 0
+    };
+  }
+
+  function evaluateRunOutcome(run) {
+    var steps = (run && Array.isArray(run.steps)) ? run.steps : [];
+    if (!steps.length) return { overall: 'open', summary: 'Keine Schritte geplant.' };
+    var hasRunning = steps.some(function (s) { return s.status === 'running' || s.status === 'pending'; });
+    if (hasRunning) return { overall: 'running', summary: 'Verarbeitung läuft…' };
+    var failed = steps.filter(function (s) { return s.status === 'err'; });
+    var opened = steps.filter(function (s) { return s.status === 'open'; });
+    if (failed.length) {
+      var errText = failed.map(function (s) { return s.label + ': ' + (s.detail || 'Fehler'); }).join(' | ');
+      if (opened.length) {
+        errText += ' | Offen: ' + opened.map(function (s) { return s.label; }).join(', ');
+      }
+      return { overall: 'err', summary: errText };
+    }
+    if (opened.length) {
+      var openText = opened.map(function (s) { return s.label + ': ' + (s.detail || 'Offen'); }).join(' | ');
+      return { overall: 'open', summary: 'Nicht vollständig abgeschlossen – ' + openText };
+    }
+    var pdfStep = steps.find(function (s) { return s.id === 'sheet_pdf'; });
+    var partsStep = steps.find(function (s) { return s.id === 'carol_parts'; });
+    var okText = 'Fertig! ' + ((pdfStep && pdfStep.detail) || (run.stockId + '.pdf')) + ' im Drive gespeichert';
+    if (steps.some(function (s) { return s.id === 'nachtrag'; })) okText += ', Nachtrag übertragen';
+    if (steps.some(function (s) { return s.id === 'carol_pdf'; })) okText += ', in Carol hochgeladen';
+    if (partsStep) okText += ' & ' + (partsStep.detail || 'Nachautorisierung abgeschlossen');
+    return { overall: 'ok', summary: okText + '.' };
+  }
+
+  function updateRunStep(run, stepId, status, detail) {
+    if (!run || !Array.isArray(run.steps)) return;
+    var step = run.steps.find(function (s) { return s.id === stepId; });
+    if (!step) return;
+    step.status = status;
+    step.time = nowTimeStamp();
+    if (detail !== undefined) step.detail = String(detail || '');
+  }
+
+  function formatRunLog(run) {
+    if (!run) return '';
+    var p = calcRunProgress(run);
+    var statusMap = { ok: 'OK', err: 'FEHLER', open: 'OFFEN', running: 'LAEUFT', pending: 'WARTEND' };
+    var lines = [
+      'KVA Werkstattauftrag v' + VER,
+      'Stock-ID: ' + (run.stockId || '-'),
+      'Besteller: ' + (run.orderer || '-'),
+      'Ziel-Sheet: ' + (run.sheetName || run.sheetId || '-'),
+      'Start: ' + (run.startedAt || '-') + (run.finishedAt ? ' | Ende: ' + run.finishedAt : ''),
+      'Fortschritt: ' + p.done + '/' + p.total + ' (' + p.percent + '%) | Gesamt: ' + (statusMap[run.overall] || run.overall || '-'),
+      ''
+    ];
+    (run.steps || []).forEach(function (s) {
+      lines.push('[' + (s.time || '--:--:--') + '] [' + (statusMap[s.status] || s.status) + '] ' + s.label + (s.detail ? ' — ' + s.detail : ''));
+    });
+    if (run.summary) {
+      lines.push('');
+      lines.push('Ergebnis: ' + run.summary);
+    }
+    return lines.join('\n');
+  }
+
+  function readRunLogStore() {
+    try {
+      var raw = getStored(STORE_RUN_LOG_KEY, '');
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveRunLog(run) {
+    if (!run || !run.refId) return;
+    try {
+      var store = readRunLogStore();
+      store[run.refId] = run;
+      var keys = Object.keys(store);
+      if (keys.length > 25) {
+        keys.sort(function (a, b) {
+          return Number((store[a] && store[a].updatedAt) || 0) - Number((store[b] && store[b].updatedAt) || 0);
+        });
+        while (keys.length > 25) {
+          delete store[keys.shift()];
+        }
+      }
+      setStored(STORE_RUN_LOG_KEY, JSON.stringify(store));
+    } catch (e) {}
+  }
+
+  function loadRunLog(refId) {
+    if (!refId) return null;
+    var store = readRunLogStore();
+    var run = store[refId];
+    if (!run || !Array.isArray(run.steps)) return null;
+    var mutated = false;
+    run.steps.forEach(function (s) {
+      if (s.status === 'running') {
+        s.status = 'open';
+        s.time = s.time || nowTimeStamp();
+        s.detail = (s.detail ? s.detail + ' · ' : '') + 'Durch Seiten-Reload unterbrochen';
+        mutated = true;
+      }
+    });
+    if (mutated) {
+      var res = evaluateRunOutcome(run);
+      run.overall = res.overall;
+      run.summary = res.summary;
+      run.updatedAt = Date.now();
+      saveRunLog(run);
+    }
+    return run;
+  }
+
+  function buildPreStartSummary() {
+    var options = [];
+    if (state.autoUploadPdf) options.push('PDF-Upload Carol');
+    if (state.autoOrderParts) options.push('Ersatzteile -> Bestellt');
+    if (effectiveRunUebertrag()) {
+      options.push((state.orderReifenSeng || state.orderN4Parts) ? 'Nachtrag-Übertrag (auto)' : 'Nachtrag-Übertrag');
+    }
+    if (state.orderReifenSeng) options.push('Reifen Seng');
+    if (state.orderN4Parts) options.push('N4Parts-Warenkorb');
+    var workCount = Object.keys(state.workSel || {}).length;
+    var mechCount = Object.keys(state.dSel || {}).length;
+    var bodyCount = (state.bodyWorks || []).length;
+    var freeCount = (state.freeMech || []).filter(Boolean).length + (state.freeParts || []).filter(Boolean).length;
+    return {
+      stockId: state.stockId || '',
+      orderer: getOrderer(),
+      sheetId: getPersonalSheetId(),
+      sheetName: state.sheetValidation.status === 'ok' ? state.sheetValidation.sheetName : '',
+      sheetStatus: state.sheetValidation.status,
+      sheetError: state.sheetValidation.error || '',
+      options: options,
+      carolCount: (state.carolItems || []).length,
+      workCount: workCount,
+      mechCount: mechCount,
+      bodyCount: bodyCount,
+      freeCount: freeCount,
+      totalSelected: workCount + mechCount + bodyCount + freeCount
+    };
   }
 
   function strVal(v) {
@@ -1334,7 +1587,7 @@
   function diagnosisWork(entry) {
     if (!allowedPartner(entry.partner, entry.service)) return null;
     var raw = strVal(entry.cardComment || entry.serviceComment || entry.comment).replace(/^EQA\s*:\s*/i, '');
-    var fixMemory = /^fehlerspeicher pruefen (?:u|und) beheben(?: siehe obd bericht)?$/.test(normTxt(raw));
+    var fixMemory = /^fehlerspeicher (?:pruefen (?:u|und) beheben|auslesen(?: (?:u|und) (?:pruefen|loeschen|beheben))?)(?: siehe obd bericht)?$/.test(normTxt(raw));
     var text = fixMemory ? 'Fehlerspeicher löschen' : shortNote(raw);
     if (!text) return null;
     if (/^HU-Mangel\s+["„].+["“]\s+Diagnose durchführen\.?$/i.test(text)) {
@@ -1349,7 +1602,7 @@
     var normalized = normTxt(text);
     if (/\bfehlerspeicher\b/.test(normalized)) {
       if (/\b(nicht|kein\w*|leer|geloescht)\b/.test(normalized)) return null;
-      if (!/\bneu bewerten\b/.test(normalized) && /\b(loeschen|fehlermeldungen im fehlerspeicher)\b/.test(normalized)) {
+      if (!/\bneu bewerten\b/.test(normalized) && /\b(loeschen|auslesen|fehlermeldungen im fehlerspeicher)\b/.test(normalized)) {
         fields.service = 'Fehlerspeicher löschen';
         fields.comment = '';
         return fields;
@@ -1521,7 +1774,8 @@
       .replace(/^(scheibenwischer (?:links|rechts)|heckwischer|motorhaubendaempfer) (?:ersetzen|erneuern|wechseln)$/, '$1')
       .replace(/^windschutzscheibe smart repair$/, 'smart repair windschutzscheibe')
       .replace(/^ozon$/, 'ozonbehandlung')
-      .replace(/^batterie (?:nach)?laden(?: und (?:erneut )?pruefen)?$/, 'batterie laden und pruefen');
+      .replace(/^batterie (?:nach)?laden(?: und (?:erneut )?pruefen)?$/, 'batterie laden und pruefen')
+      .replace(/^(?:(?:getriebe|motor|differenzial|hinterachs\w*|antriebs\w*) )?(?:getriebe|motor)?oelverlust(?: (?:pruefen|beheben|abdichten|reparieren|instandsetzen|beseitigen))*$/, 'oelverlust');
   }
 
   function autoMatchItems(items) {
@@ -1580,7 +1834,11 @@
           key = 'batterie ersetzen';
         }
       }
-      if (isRepair(entry.service) && normTxt(entry.damage) === 'oelverlust') key = 'oelverlust';
+      var damageNorm = normTxt(entry.damage);
+      var oilLossWork = /(?:^| )(?:getriebe|motor)?oelverlust\b/.test(damageNorm)
+        || /(?:^| )(?:getriebe|motor)?oelverlust\b/.test(normTxt(entry.workNote))
+        || (/\bgetriebe\b/.test(normTxt(entry.component)) && /\boelverlust\b/.test(normTxt([entry.damage, entry.workNote, entry.service].join(' '))));
+      if (oilLossWork && !/\b(?:ersetzen|wechseln|erneuern)\b/.test(normTxt(entry.service))) key = 'oelverlust';
       var field = target || fields.get(key) || fields.get(sheetWorkKey(entry.service));
       if (field) {
         var work = field.startsWith('B');
@@ -1637,11 +1895,15 @@
     if (dialog) dialog.close();
     state.diagnostic = null;
     state.scanId++;
+    var savedRun = loadRunLog(refId);
     Object.assign(state, {
       refId: refId, scanning: false, loadedStock: '', stockId: '', modell: '', vin: '',
       erstzulassung: '', getriebe: '', km: '', kba: '', huStatus: 'unknown', huDueDate: '',
       huDoneDate: '', nach: 'nein', nachDatum: '', liters: '', oilRow: 0,
-      carolItems: [], warnings: [], _orderedParts: 0
+      carolItems: [], warnings: [], _orderedParts: 0,
+      runLog: savedRun,
+      statusMode: savedRun ? (savedRun.overall === 'ok' ? 'ok' : (savedRun.overall === 'running' ? 'wait' : 'err')) : '',
+      statusMsg: savedRun ? (savedRun.summary || '') : ''
     });
     autoMatchItems([]);
   }
@@ -1756,6 +2018,15 @@
       cb({ success: false, message: 'Bitte zuerst die Apps Script Web-App URL in den Einstellungen (⚙) hinterlegen.' });
       return;
     }
+    var isTeamSync = payload && payload.action === 'meta' && payload.carolDictionary !== undefined;
+    if (!isTeamSync) {
+      var sid = extractSheetId(payload && payload.sheetId) || getPersonalSheetId();
+      if (!sid) {
+        cb({ success: false, code: 'invalid_sheet', message: 'Bitte zuerst ein gültiges persönliches Werkstattauftrag-Sheet in den Einstellungen (⚙) hinterlegen.' });
+        return;
+      }
+      payload.sheetId = sid;
+    }
     payload.secret = BRIDGE_SECRET;
     var done = false;
     function finish(res) {
@@ -1785,20 +2056,85 @@
     });
   }
 
-  function fetchBackendMeta() {
+  function validatePersonalSheet(force, cb) {
     var url = getWebAppUrl();
-    if (!url) return;
-    callBackend({ action: 'meta' }, function (res) {
+    var rawSheet = getPersonalSheetRaw();
+    var sheetId = extractSheetId(rawSheet);
+    if (!url) {
+      state.sheetValidation = { status: 'error', sheetId: '', sheetName: '', error: 'Web-App URL fehlt in den Einstellungen (⚙).' };
+      renderHud();
+      if (cb) cb(false);
+      return;
+    }
+    if (!sheetId) {
+      state.sheetValidation = {
+        status: 'error',
+        sheetId: '',
+        sheetName: '',
+        error: rawSheet ? 'Ungültiger Google-Sheets-Link oder ungültige Sheet-ID.' : 'Persönliches Werkstattauftrag-Sheet fehlt in den Einstellungen (⚙).'
+      };
+      renderHud();
+      if (cb) cb(false);
+      return;
+    }
+    var cached = loadCachedMeta(sheetId);
+    if (cached) state.meta = cached;
+    state.sheetValidation = {
+      status: 'checking',
+      sheetId: sheetId,
+      sheetName: String(getStored(STORE_SHEET_NAME_KEY, '') || '').trim(),
+      error: ''
+    };
+    renderHud();
+    callBackend({ action: force ? 'validateSheet' : 'meta', force: !!force, sheetId: sheetId }, function (res) {
+      if (url !== getWebAppUrl() || sheetId !== getPersonalSheetId()) {
+        if (cb) cb(false, res);
+        return;
+      }
       if (res && res.success && res.workItems) {
+        if (!res.sheetId || res.sheetId !== sheetId) {
+          state.sheetValidation = {
+            status: 'error',
+            sheetId: sheetId,
+            sheetName: '',
+            error: !res.sheetId
+              ? 'Backend auf v1.8.0 aktualisieren – persönliches Sheet wird noch nicht bestätigt.'
+              : 'Zurückgegebenes Sheet stimmt nicht mit dem persönlichen Sheet überein.'
+          };
+          renderHud();
+          if (cb) cb(false, res);
+          return;
+        }
         state.meta = res;
-        setStored(STORE_META_KEY, JSON.stringify(res));
+        setStored(STORE_META_KEY + '_' + sheetId, JSON.stringify(res));
+        setStored(STORE_SHEET_NAME_KEY, res.sheetName || '');
+        state.sheetValidation = {
+          status: 'ok',
+          sheetId: res.sheetId,
+          sheetName: res.sheetName || res.sheetId,
+          error: ''
+        };
         if (state.open && state.loadedStock) syncInputsFromDom();
         if (!state.open && state.carolItems.length) {
           autoMatchItems(state.carolItems);
         }
         renderHud();
+        if (cb) cb(true, res);
+      } else {
+        state.sheetValidation = {
+          status: 'error',
+          sheetId: sheetId,
+          sheetName: '',
+          error: (res && res.message) || 'Persönliches Sheet konnte nicht geprüft werden.'
+        };
+        renderHud();
+        if (cb) cb(false, res);
       }
     }, 30000);
+  }
+
+  function fetchBackendMeta(force, cb) {
+    validatePersonalSheet(!!force, cb);
   }
 
   function b64ToUint8Array(b64) {
@@ -2339,6 +2675,20 @@
     if (state.busy) return;
     syncInputsFromDom();
 
+    if (!profileReady()) {
+      state.showSettings = true;
+      renderHud();
+      var cfgErr = !getWebAppUrl()
+        ? 'Web-App URL fehlt – bitte zuerst in den Einstellungen (⚙) eintragen.'
+        : !getOrderer()
+          ? 'Bestellername fehlt – bitte zuerst in den Einstellungen (⚙) eintragen.'
+          : !getPersonalSheetId()
+            ? 'Persönliches Werkstattauftrag-Sheet fehlt oder Link ist ungültig – bitte in ⚙ prüfen.'
+            : (state.sheetValidation.error || 'Persönliches Sheet wurde noch nicht erfolgreich geprüft – bitte in ⚙ prüfen.');
+      setHudStatus('err', cfgErr);
+      return;
+    }
+
     if (!currentVehicleReady()) {
       setHudStatus('err', 'Bitte den aktuellen Carol-Auftrag neu einlesen.');
       return;
@@ -2379,12 +2729,43 @@
       return;
     }
 
+    var runUeb = effectiveRunUebertrag();
+    var sheetId = getPersonalSheetId();
+    var orderer = getOrderer();
+    var run = {
+      refId: state.refId,
+      stockId: state.stockId,
+      orderer: orderer,
+      sheetId: sheetId,
+      sheetName: state.sheetValidation.sheetName || sheetId,
+      startedAt: nowTimeStamp(),
+      finishedAt: '',
+      updatedAt: Date.now(),
+      overall: 'running',
+      summary: 'Verarbeitung läuft…',
+      steps: buildRunSteps({
+        runUebertrag: runUeb,
+        orderReifenSeng: state.orderReifenSeng,
+        orderN4Parts: state.orderN4Parts,
+        autoUploadPdf: state.autoUploadPdf,
+        autoOrderParts: state.autoOrderParts
+      })
+    };
+    updateRunStep(run, 'sheet_pdf', 'running', 'Schreibe persönliches Sheet & exportiere PDF…');
+    updateRunStep(run, 'drive', 'running', 'Warte auf PDF-Export…');
+    if (runUeb) updateRunStep(run, 'nachtrag', 'running', 'Wird im Backend ausgeführt…');
+    state.runLog = run;
+    saveRunLog(run);
+
     state.busy = true;
+    state._runPromise = null;
     renderHud();
-    setHudStatus('wait', '1/3 · Erstelle Reparaturauftrag & speichere ' + state.stockId + '.pdf im Drive…');
+    setHudStatus('wait', 'Erstelle Reparaturauftrag im persönlichen Sheet & speichere ' + state.stockId + '.pdf im Drive…');
 
     var payload = {
       action: 'create',
+      sheetId: sheetId,
+      orderer: orderer,
       stockId: state.stockId,
       modell: state.modell,
       vin: state.vin,
@@ -2403,57 +2784,113 @@
       }),
       nach: state.nach,
       nachDatum: state.nachDatum,
-      runUebertrag: state.runUebertrag
+      runUebertrag: runUeb,
+      orderReifenSeng: !!state.orderReifenSeng,
+      orderN4Parts: !!state.orderN4Parts
     };
 
-    callBackend(payload, async function (res) {
-      if (!res || !res.success) {
-        state.busy = false;
-        renderHud();
-        setHudStatus('err', 'Backend-Fehler: ' + (res && res.message || 'Unbekannt'));
-        return;
-      }
+    callBackend(payload, function (res) {
+      state._runPromise = (async function () {
+        if (!res || !res.success) {
+          updateRunStep(run, 'sheet_pdf', 'err', (res && res.message) || 'Backend-Fehler');
+          run.steps.forEach(function (s) {
+            if (s.status === 'pending' || s.status === 'running') {
+              updateRunStep(run, s.id, 'open', 'Nicht ausgeführt wegen Vorfehler');
+            }
+          });
+          var failOutcome = evaluateRunOutcome(run);
+          run.overall = failOutcome.overall;
+          run.summary = 'Backend-Fehler: ' + ((res && res.message) || 'Unbekannt');
+          run.finishedAt = nowTimeStamp();
+          run.updatedAt = Date.now();
+          saveRunLog(run);
+          state.busy = false;
+          renderHud();
+          setHudStatus('err', run.summary);
+          return;
+        }
 
-      try {
-        if (state.autoUploadPdf && res.pdfB64) {
-          setHudStatus('wait', '2/3 · Lade ' + res.fileName + ' automatisch in Carol hoch…');
-          await autoUploadPdfInCarol(res.pdfB64, res.fileName, payload.stockId);
+        if (res.sheetName) run.sheetName = res.sheetName;
+        updateRunStep(run, 'sheet_pdf', 'ok', res.fileName || (payload.stockId + '.pdf'));
+
+        if (res.driveSaved === false) {
+          updateRunStep(run, 'drive', 'err', 'Drive-Upload fehlgeschlagen' + (res.driveError ? ': ' + res.driveError : ''));
+        } else {
+          updateRunStep(run, 'drive', 'ok', (res.fileName || (payload.stockId + '.pdf')) + ' im Drive gespeichert');
+        }
+
+        if (runUeb) {
+          if (res.uebertrag && res.uebertrag.success) {
+            updateRunStep(run, 'nachtrag', 'ok', res.uebertrag.message || ('Zeile ' + res.uebertrag.row));
+          } else {
+            updateRunStep(run, 'nachtrag', 'err', 'Übertrag fehlgeschlagen' + (res.uebertrag && res.uebertrag.message ? ': ' + res.uebertrag.message : ''));
+          }
+        }
+
+        if (state.orderReifenSeng) {
+          updateRunStep(run, 'seng', 'open', 'Reifen-Seng-Automation folgt in v1.9.0 – bitte manuell prüfen');
+        }
+
+        if (state.orderN4Parts) {
+          updateRunStep(run, 'n4parts', 'open', 'N4Parts-Warenkorb-Automation folgt in v2.0.0 – bitte manuell prüfen');
+        }
+
+        run.updatedAt = Date.now();
+        saveRunLog(run);
+        renderHud();
+
+        if (state.autoUploadPdf) {
+          updateRunStep(run, 'carol_pdf', 'running', 'Lade ' + res.fileName + ' in Carol hoch…');
+          run.updatedAt = Date.now();
+          saveRunLog(run);
+          renderHud();
+          setHudStatus('wait', 'Lade ' + res.fileName + ' automatisch in Carol hoch…');
+          try {
+            if (!res.pdfB64) throw new Error('Keine PDF-Daten vom Backend erhalten');
+            await autoUploadPdfInCarol(res.pdfB64, res.fileName, payload.stockId);
+            updateRunStep(run, 'carol_pdf', 'ok', res.fileName + ' in Carol hochgeladen');
+          } catch (uploadErr) {
+            updateRunStep(run, 'carol_pdf', 'err', (uploadErr && uploadErr.message) || String(uploadErr));
+          }
+          run.updatedAt = Date.now();
+          saveRunLog(run);
+          renderHud();
         }
 
         if (state.autoOrderParts) {
-          setHudStatus('wait', '3/3 · Setze Ersatzteile per API auf Bestellt und schließe ab…');
-          var ordered = await autoSetPartsOrderedInCarol(payload.stockId);
-          state._orderedParts = ordered;
+          updateRunStep(run, 'carol_parts', 'running', 'Setze Ersatzteile per API auf Bestellt…');
+          run.updatedAt = Date.now();
+          saveRunLog(run);
+          renderHud();
+          setHudStatus('wait', 'Setze Ersatzteile per API auf Bestellt und schließe ab…');
+          try {
+            var ordered = await autoSetPartsOrderedInCarol(payload.stockId);
+            state._orderedParts = ordered;
+            updateRunStep(
+              run,
+              'carol_parts',
+              'ok',
+              ordered ? (ordered + ' Ersatzteil(e) auf Bestellt gesetzt') : 'Nachautorisierung abgeschlossen'
+            );
+          } catch (partsErr) {
+            updateRunStep(run, 'carol_parts', 'err', (partsErr && partsErr.message) || String(partsErr));
+          }
+          run.updatedAt = Date.now();
+          saveRunLog(run);
+          renderHud();
         }
 
-        var issues = [];
-        if (res.driveSaved === false) {
-          issues.push('Drive-Upload fehlgeschlagen' + (res.driveError ? ': ' + res.driveError : ''));
-        }
-        if (payload.runUebertrag && res.uebertrag && !res.uebertrag.success) {
-          issues.push('Übertrag fehlgeschlagen' + (res.uebertrag.message ? ': ' + res.uebertrag.message : ''));
-        }
+        var outcome = evaluateRunOutcome(run);
+        run.overall = outcome.overall;
+        run.summary = outcome.summary;
+        run.finishedAt = nowTimeStamp();
+        run.updatedAt = Date.now();
+        saveRunLog(run);
 
         state.busy = false;
         renderHud();
-        if (issues.length) {
-          setHudStatus('err', res.fileName + ' erstellt, aber: ' + issues.join(' | '));
-        } else {
-          setHudStatus(
-            'ok',
-            'Fertig! ' + res.fileName + ' im Drive gespeichert'
-              + (state.autoUploadPdf ? ', in Carol hochgeladen' : '')
-              + (state.autoOrderParts ? (state._orderedParts ? ' & ' + state._orderedParts + ' Ersatzteil(e) auf Bestellt gesetzt.' : ' & Nachautorisierung abgeschlossen.') : '.')
-          );
-        }
-      } catch (stepErr) {
-        state.busy = false;
-        renderHud();
-        var prefix = res.driveSaved === false
-          ? 'Auftrag erstellt (Drive-Fehler: ' + (res.driveError || 'unbekannt') + ')'
-          : 'PDF im Drive gespeichert';
-        setHudStatus('err', prefix + ', aber Carol-Schritt meldet: ' + (stepErr.message || stepErr));
-      }
+        setHudStatus(run.overall === 'ok' ? 'ok' : 'err', run.summary);
+      })();
     }, 120000);
   }
 
@@ -2567,7 +3004,29 @@
       + '.kva-status.show{display:block;}'
       + '.kva-status.wait{background:rgba(88,166,255,.14);border:1px solid rgba(88,166,255,.4);color:#58a6ff;}'
       + '.kva-status.ok{background:rgba(63,185,80,.14);border:1px solid rgba(63,185,80,.4);color:#56d364;}'
-      + '.kva-status.err{background:rgba(248,81,73,.14);border:1px solid rgba(248,81,73,.4);color:#f85149;}';
+      + '.kva-status.err{background:rgba(248,81,73,.14);border:1px solid rgba(248,81,73,.4);color:#f85149;}'
+      + '.kva-profile-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 16px;background:#0f1520;border-bottom:1px solid #232d40;font-size:11.5px;color:#b4c2d6;}'
+      + '.kva-profile-bar b{color:#eef2f7;}'
+      + '.kva-pill.warn{background:rgba(242,204,96,.2);color:#f2cc60;}'
+      + '.kva-pill.wait{background:rgba(88,166,255,.2);color:#58a6ff;}'
+      + '.kva-sum-grid{display:grid;grid-template-columns:110px 1fr;gap:4px 8px;font-size:12px;}'
+      + '.kva-sum-grid dt{color:#93a1b5;margin:0;}'
+      + '.kva-sum-grid dd{color:#eef2f7;margin:0;word-break:break-word;}'
+      + '.kva-prog-track{height:8px;border-radius:99px;background:#1b2333;overflow:hidden;border:1px solid #283246;margin:6px 0 8px;}'
+      + '.kva-prog-fill{height:100%;background:linear-gradient(90deg,#56d364 0%,#3fb950 100%);transition:width .2s ease;}'
+      + '.kva-prog-fill.err{background:linear-gradient(90deg,#f85149 0%,#da3633 100%);}'
+      + '.kva-prog-fill.open{background:linear-gradient(90deg,#f2cc60 0%,#d29922 100%);}'
+      + '.kva-prog-fill.running{background:linear-gradient(90deg,#58a6ff 0%,#1f6feb 100%);}'
+      + '.kva-log-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;}'
+      + '.kva-log-list li{display:flex;align-items:flex-start;gap:6px;padding:5px 7px;border-radius:6px;background:#0e141f;border:1px solid #232d40;font-size:11.5px;}'
+      + '.kva-log-time{font-family:Consolas,monospace;color:#93a1b5;white-space:nowrap;}'
+      + '.kva-log-badge{font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;white-space:nowrap;}'
+      + '.kva-log-badge.ok{background:rgba(63,185,80,.2);color:#56d364;}'
+      + '.kva-log-badge.err{background:rgba(248,81,73,.2);color:#f85149;}'
+      + '.kva-log-badge.open{background:rgba(242,204,96,.2);color:#f2cc60;}'
+      + '.kva-log-badge.running{background:rgba(88,166,255,.2);color:#58a6ff;}'
+      + '.kva-log-badge.pending{background:#1b2333;color:#93a1b5;}'
+      + '.kva-chk.locked{opacity:.85;}';
     (document.head || document.documentElement).appendChild(st);
   }
 
@@ -2582,7 +3041,11 @@
       fab.addEventListener('click', function () {
         if (state.open) syncInputsFromDom();
         state.open = !state.open;
-        if (state.open) scanAndPopulateFromCarol(false);
+        if (state.open) {
+          if (profileMissing()) state.showSettings = true;
+          else if (state.sheetValidation.status === 'idle') validatePersonalSheet(false);
+          scanAndPopulateFromCarol(false);
+        }
         renderHud();
       });
       document.body.appendChild(fab);
@@ -2596,6 +3059,8 @@
   }
 
   function setHudStatus(mode, msg) {
+    state.statusMode = mode || '';
+    state.statusMsg = msg || '';
     var el = document.getElementById('kva-status-box');
     if (!el) return;
     if (!mode) {
@@ -2637,6 +3102,35 @@
 
     var meta = state.meta || FALLBACK_META;
     var url = getWebAppUrl();
+    var orderer = getOrderer();
+    var sheetRaw = getPersonalSheetRaw();
+    var sheetId = getPersonalSheetId();
+    var sv = state.sheetValidation || { status: 'idle', sheetId: '', sheetName: '', error: '' };
+    var ready = profileReady();
+    var summary = buildPreStartSummary();
+    var runUeb = effectiveRunUebertrag();
+    var uebLocked = !!(state.orderReifenSeng || state.orderN4Parts);
+
+    var profileSheetBadge = '';
+    if (sv.status === 'ok' && sv.sheetId === sheetId) {
+      profileSheetBadge = '<span class="kva-pill">GEPRÜFT</span>';
+    } else if (sv.status === 'checking') {
+      profileSheetBadge = '<span class="kva-pill wait">PRÜFE…</span>';
+    } else {
+      profileSheetBadge = '<span class="kva-pill err">PRÜFUNG ERFORDERLICH</span>';
+    }
+
+    var profileSheetText = sv.status === 'ok' && sv.sheetId === sheetId
+      ? esc(sv.sheetName || sheetId)
+      : (sv.status === 'checking'
+        ? esc(sv.sheetName || sheetId || '…')
+        : '<span style="color:#f85149;">' + esc(sv.error || (sheetId ? 'Noch nicht geprüft' : 'Kein persönliches Sheet hinterlegt')) + '</span>');
+
+    var profileBarHtml = '<div class="kva-profile-bar" id="kva-profile-bar">'
+      + '<span>Besteller: <b>' + esc(orderer || 'Nicht hinterlegt') + '</b></span>'
+      + '<span>Ziel-Sheet: <b>' + profileSheetText + '</b></span>'
+      + profileSheetBadge
+      + '</div>';
 
     var huBadgeHtml = '';
     if (state.huStatus === 'failed') {
@@ -2706,16 +3200,66 @@
     }).join('');
 
     var settingsHtml = '';
-    if (state.showSettings || !url) {
-      settingsHtml = '<div class="kva-sec" style="border-color:#f2cc60;">'
-        + '<h4>Backend-Verbindung (Apps Script Web-App URL)</h4>'
-        + '<div class="kva-fld">'
-        + '<label>Bereitgestellte Web-App URL aus "Werkstattauftrag Tobi"</label>'
-        + '<div style="display:flex;gap:6px;">'
+    if (state.showSettings || profileMissing() || sv.status === 'error') {
+      settingsHtml = '<div class="kva-sec" style="border-color:#f2cc60;" id="kva-settings-sec">'
+        + '<h4><span>Profil &amp; persönliches Werkstattauftrag-Sheet</span></h4>'
+        + '<div class="kva-fld" style="margin-bottom:8px;">'
+        + '<label>Bestellername (pro Browserprofil)</label>'
+        + '<input type="text" id="kva-cfg-orderer" value="' + esc(orderer) + '" placeholder="z. B. Max Mustermann">'
+        + '</div>'
+        + '<div class="kva-fld" style="margin-bottom:10px;">'
+        + '<label>Persönliches Werkstattauftrag-Sheet (Google-Sheets-Link oder Sheet-ID · Tabs Input &amp; Reparaturauftrag)</label>'
+        + '<input type="text" id="kva-cfg-sheet" value="' + esc(sheetRaw) + '" placeholder="https://docs.google.com/spreadsheets/d/.../edit">'
+        + '</div>'
+        + '<h4 style="margin-top:8px;"><span>Backend-Verbindung (separat)</span></h4>'
+        + '<div class="kva-fld" style="margin-bottom:10px;">'
+        + '<label>Apps Script Web-App URL</label>'
         + '<input type="text" id="kva-cfg-url" value="' + esc(url) + '" placeholder="https://script.google.com/macros/s/.../exec">'
-        + '<button type="button" class="kva-ibtn" id="kva-cfg-save">Speichern</button>'
-        + '</div></div></div>';
+        + '</div>'
+        + (sv.status === 'error' && sv.error ? '<div style="margin-bottom:8px;padding:6px 9px;border-radius:6px;background:rgba(248,81,73,.14);border:1px solid rgba(248,81,73,.45);color:#f85149;font-size:11.5px;">' + esc(sv.error) + '</div>' : '')
+        + '<div style="display:flex;gap:6px;">'
+        + '<button type="button" class="kva-ibtn" id="kva-cfg-save" style="flex:1;background:#f2cc60;color:#0d1117;border-color:#f2cc60;">Speichern &amp; Sheet prüfen</button>'
+        + '<button type="button" class="kva-ibtn" id="kva-cfg-check">Erneut prüfen</button>'
+        + '</div></div>';
     }
+
+    var summaryHtml = '<div class="kva-sec" id="kva-summary-sec">'
+      + '<h4><span>Zusammenfassung vor dem Start</span></h4>'
+      + '<dl class="kva-sum-grid">'
+      + '<dt>Stock-ID</dt><dd><b>' + esc(summary.stockId || '—') + '</b></dd>'
+      + '<dt>Besteller</dt><dd>' + (summary.orderer ? esc(summary.orderer) : '<span style="color:#f85149;">Fehlt (⚙)</span>') + '</dd>'
+      + '<dt>Ziel-Sheet</dt><dd>' + (summary.sheetName ? esc(summary.sheetName) : '<span style="color:#f85149;">' + esc(summary.sheetError || 'Nicht geprüft') + '</span>') + '</dd>'
+      + '<dt>Aktive Optionen</dt><dd>' + esc(summary.options.length ? summary.options.join(' · ') : 'Nur Sheet & PDF') + '</dd>'
+      + '<dt>Positionen</dt><dd>' + summary.carolCount + ' aus Carol · Ausgewählt: '
+      + 'Wartung ' + summary.workCount + ' · Mechanik ' + summary.mechCount + ' · Karosserie ' + summary.bodyCount + ' · Freitext ' + summary.freeCount
+      + '</dd>'
+      + '</dl>'
+      + '</div>';
+
+    var runLogHtml = '';
+    if (state.runLog && Array.isArray(state.runLog.steps)) {
+      var prog = calcRunProgress(state.runLog);
+      var fillClass = state.runLog.overall === 'err' ? ' err'
+        : state.runLog.overall === 'open' ? ' open'
+          : state.runLog.overall === 'running' ? ' running' : '';
+      var badgeText = { ok: 'OK', err: 'FEHLER', open: 'OFFEN', running: 'LÄUFT', pending: 'WARTET' };
+      runLogHtml = '<div class="kva-sec" id="kva-runlog-sec">'
+        + '<h4><span>Fortschritt &amp; Ablauf-Log (' + prog.done + '/' + prog.total + ' · ' + prog.percent + '%)</span>'
+        + '<button type="button" class="kva-ibtn" id="kva-btn-copy-log" style="padding:2px 8px;font-size:11px;">Log kopieren</button></h4>'
+        + '<div class="kva-prog-track"><div class="kva-prog-fill' + fillClass + '" style="width:' + prog.percent + '%;"></div></div>'
+        + '<ul class="kva-log-list">'
+        + state.runLog.steps.map(function (step) {
+          return '<li>'
+            + '<span class="kva-log-time">' + esc(step.time || '--:--:--') + '</span>'
+            + '<span class="kva-log-badge ' + esc(step.status) + '">' + esc(badgeText[step.status] || step.status) + '</span>'
+            + '<span><b>' + esc(step.label) + '</b>' + (step.detail ? ('<br><span style="color:#b4c2d6;">' + esc(step.detail) + '</span>') : '') + '</span>'
+            + '</li>';
+        }).join('')
+        + '</ul>'
+        + '</div>';
+    }
+
+    var statusClass = state.statusMode ? ('kva-status show ' + state.statusMode) : 'kva-status';
 
     dr.innerHTML = ''
       + '<div class="kva-head">'
@@ -2724,9 +3268,10 @@
       + '<button type="button" class="kva-ibtn" id="kva-btn-cfg" title="Einstellungen">⚙</button>'
       + '<button type="button" class="kva-ibtn" id="kva-btn-close">✕</button>'
       + '</div>'
+      + profileBarHtml
       + '<div class="kva-body">'
       + settingsHtml
-      + '<div id="kva-status-box" class="kva-status"></div>'
+      + '<div id="kva-status-box" class="' + statusClass + '">' + esc(state.statusMsg) + '</div>'
       + noticeHtml
       + '<div class="kva-sec">'
       + '<h4><span>Fahrzeugdaten (aus Carol)</span>' + huBadgeHtml + '</h4>'
@@ -2814,16 +3359,20 @@
       + '<h4><span>Automatisierungs-Schritte</span></h4>'
       + '<label class="kva-chk"><input type="checkbox" id="kva-opt-upload"' + (state.autoUploadPdf ? ' checked' : '') + '><span>PDF (<b id="kva-fn-lbl">' + esc((state.stockId || 'STOCK') + '.pdf') + '</b>) automatisch in Carol unter Dokumente hochladen</span></label>'
       + '<label class="kva-chk"><input type="checkbox" id="kva-opt-parts"' + (state.autoOrderParts ? ' checked' : '') + '><span>Ersatzteile in Nachautorisierung automatisch auf "Bestellt" setzen &amp; abschließen</span></label>'
-      + '<label class="kva-chk"><input type="checkbox" id="kva-opt-ueb"' + (state.runUebertrag ? ' checked' : '') + '><span>Übertrag (Nachtrag-Sheet) direkt mit ausführen</span></label>'
+      + '<label class="kva-chk' + (uebLocked ? ' locked' : '') + '"><input type="checkbox" id="kva-opt-ueb"' + (runUeb ? ' checked' : '') + (uebLocked ? ' disabled' : '') + '><span>Übertrag (Nachtrag-Sheet) direkt mit ausführen' + (uebLocked ? ' <i style="color:#f2cc60;">(automatisch aktiv)</i>' : '') + '</span></label>'
+      + '<label class="kva-chk"><input type="checkbox" id="kva-opt-seng"' + (state.orderReifenSeng ? ' checked' : '') + '><span>Reifen bei Reifen Seng eintragen</span></label>'
+      + '<label class="kva-chk"><input type="checkbox" id="kva-opt-n4parts"' + (state.orderN4Parts ? ' checked' : '') + '><span>N4Parts-Warenkorb automatisch bestellen</span></label>'
       + '</div>'
+      + summaryHtml
+      + runLogHtml
       + '</div>'
       + '<div class="kva-foot">'
-      + '<button type="button" class="kva-cta" id="kva-btn-run"' + (state.busy || !currentVehicleReady() ? ' disabled' : '') + '>'
-      + (state.busy ? '⏳ Verarbeitung läuft…' : '🚀 Auftrag erstellen, PDF in Carol hochladen & Abschließen')
+      + '<button type="button" class="kva-cta" id="kva-btn-run"' + (state.busy || !currentVehicleReady() || !ready ? ' disabled' : '') + '>'
+      + (state.busy ? '⏳ Verarbeitung läuft…' : (!ready ? '⚠ Bitte zuerst Profil & persönliches Sheet in ⚙ prüfen' : '🚀 Auftrag erstellen, PDF in Carol hochladen & Abschließen'))
       + '</button>'
       + '<div style="display:flex;gap:6px;">'
       + '<button type="button" class="kva-ibtn" id="kva-btn-only-parts" style="flex:1;"' + (state.busy || !currentVehicleReady() ? ' disabled' : '') + '>📦 Nur Ersatzteile -> Bestellt</button>'
-      + '<button type="button" class="kva-ibtn" id="kva-btn-reset-sheet">Sheet Reset</button>'
+      + '<button type="button" class="kva-ibtn" id="kva-btn-reset-sheet"' + (state.busy || !ready ? ' disabled' : '') + '>Sheet Reset</button>'
       + '</div>'
       + '</div>';
 
@@ -2849,13 +3398,44 @@
 
     var cfgSave = document.getElementById('kva-cfg-save');
     if (cfgSave) cfgSave.addEventListener('click', function () {
-      var v = String(document.getElementById('kva-cfg-url').value || '').trim();
-      setStored(STORE_URL_KEY, v);
-      state.showSettings = false;
-      fetchBackendMeta();
-      syncTeamDictionary();
-      renderHud();
-      setHudStatus('ok', 'Web-App URL gespeichert.');
+      var ordererVal = String((document.getElementById('kva-cfg-orderer') || {}).value || '').trim();
+      var sheetVal = String((document.getElementById('kva-cfg-sheet') || {}).value || '').trim();
+      var urlVal = String((document.getElementById('kva-cfg-url') || {}).value || '').trim();
+      var prevSheetId = getPersonalSheetId();
+      setStored(STORE_ORDERER_KEY, ordererVal);
+      setStored(STORE_SHEET_KEY, sheetVal);
+      setStored(STORE_URL_KEY, urlVal);
+      if (extractSheetId(sheetVal) !== prevSheetId) {
+        setStored(STORE_SHEET_NAME_KEY, '');
+      }
+      if (!ordererVal) {
+        state.showSettings = true;
+        renderHud();
+        setHudStatus('err', 'Bitte zuerst deinen Bestellernamen eintragen.');
+        return;
+      }
+      setHudStatus('wait', 'Prüfe persönliches Werkstattauftrag-Sheet…');
+      validatePersonalSheet(true, function (ok, res) {
+        if (ok) {
+          state.showSettings = false;
+          syncTeamDictionary();
+          renderHud();
+          setHudStatus('ok', 'Profil gespeichert & Sheet geprüft: ' + ((res && res.sheetName) || getPersonalSheetId()));
+        } else {
+          state.showSettings = true;
+          renderHud();
+          setHudStatus('err', (state.sheetValidation && state.sheetValidation.error) || 'Persönliches Sheet ungültig.');
+        }
+      });
+    });
+
+    var cfgCheck = document.getElementById('kva-cfg-check');
+    if (cfgCheck) cfgCheck.addEventListener('click', function () {
+      setHudStatus('wait', 'Prüfe persönliches Werkstattauftrag-Sheet…');
+      validatePersonalSheet(true, function (ok, res) {
+        if (ok) setHudStatus('ok', 'Sheet erfolgreich geprüft: ' + ((res && res.sheetName) || getPersonalSheetId()));
+        else setHudStatus('err', (state.sheetValidation && state.sheetValidation.error) || 'Sheet-Prüfung fehlgeschlagen.');
+      });
     });
 
     var srvPkg = document.getElementById('kva-btn-srvpkg');
@@ -2958,13 +3538,61 @@
     });
 
     var optUpload = document.getElementById('kva-opt-upload');
-    if (optUpload) optUpload.addEventListener('change', function () { state.autoUploadPdf = optUpload.checked; });
+    if (optUpload) optUpload.addEventListener('change', function () {
+      syncInputsFromDom();
+      state.autoUploadPdf = optUpload.checked;
+      renderHud();
+    });
 
     var optParts = document.getElementById('kva-opt-parts');
-    if (optParts) optParts.addEventListener('change', function () { state.autoOrderParts = optParts.checked; });
+    if (optParts) optParts.addEventListener('change', function () {
+      syncInputsFromDom();
+      state.autoOrderParts = optParts.checked;
+      renderHud();
+    });
 
     var optUeb = document.getElementById('kva-opt-ueb');
-    if (optUeb) optUeb.addEventListener('change', function () { state.runUebertrag = optUeb.checked; });
+    if (optUeb) optUeb.addEventListener('change', function () {
+      syncInputsFromDom();
+      state.runUebertrag = optUeb.checked;
+      renderHud();
+    });
+
+    var optSeng = document.getElementById('kva-opt-seng');
+    if (optSeng) optSeng.addEventListener('change', function () {
+      syncInputsFromDom();
+      state.orderReifenSeng = optSeng.checked;
+      renderHud();
+    });
+
+    var optN4 = document.getElementById('kva-opt-n4parts');
+    if (optN4) optN4.addEventListener('change', function () {
+      syncInputsFromDom();
+      state.orderN4Parts = optN4.checked;
+      renderHud();
+    });
+
+    var copyLogBtn = document.getElementById('kva-btn-copy-log');
+    if (copyLogBtn) copyLogBtn.addEventListener('click', async function () {
+      var text = formatRunLog(state.runLog);
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setHudStatus('ok', 'Ablauf-Log in die Zwischenablage kopiert.');
+      } catch (err) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          setHudStatus('ok', 'Ablauf-Log kopiert.');
+        } catch (err2) {
+          setHudStatus('err', 'Konnte Log nicht automatisch kopieren.');
+        }
+      }
+    });
 
     var runBtn = document.getElementById('kva-btn-run');
     if (runBtn) runBtn.addEventListener('click', runFullAutomation);
@@ -2987,9 +3615,15 @@
 
     var resetSheetBtn = document.getElementById('kva-btn-reset-sheet');
     if (resetSheetBtn) resetSheetBtn.addEventListener('click', function () {
-      setHudStatus('wait', 'Setze Google Sheet zurück…');
-      callBackend({ action: 'reset' }, function (res) {
-        if (res && res.success) setHudStatus('ok', 'Sheet wurde zurückgesetzt.');
+      if (!profileReady()) {
+        state.showSettings = true;
+        renderHud();
+        setHudStatus('err', 'Sheet Reset gesperrt: Bitte zuerst persönliches Sheet in ⚙ prüfen.');
+        return;
+      }
+      setHudStatus('wait', 'Setze persönliches Google Sheet zurück…');
+      callBackend({ action: 'reset', sheetId: getPersonalSheetId() }, function (res) {
+        if (res && res.success) setHudStatus('ok', 'Sheet "' + (res.sheetName || getPersonalSheetId()) + '" wurde zurückgesetzt.');
         else setHudStatus('err', (res && res.message) || 'Fehler beim Reset.');
       }, 30000);
     });
@@ -3024,7 +3658,7 @@
     }
     ensureDom();
     loadTeamDictionary();
-    if (getWebAppUrl()) fetchBackendMeta();
+    if (getWebAppUrl() && getPersonalSheetId()) validatePersonalSheet(false);
     handleVehicleChange();
     if (!kvaCurrentRefurbishmentId()) syncTeamDictionary();
 

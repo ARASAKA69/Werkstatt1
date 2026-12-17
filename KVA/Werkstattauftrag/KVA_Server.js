@@ -1,4 +1,4 @@
-var KVA_WA_VERSION = "1.7.10";
+var KVA_WA_VERSION = "1.8.0";
 var KVA_CAROL_DB_ID = "150-h_CCq6itCwKTirLPef3rG4mUsAfQbgEjrVasF3ZU";
 var KVA_CAROL_DB_HEADER = ["Typ", "Carol-Code / Anweisung", "Bezeichnung / Ziel", "Aktiv", "Erfasst am"];
 var KVA_WA_SHEET_ID = "1oVUT3aQh1mdm2PgZV04EN_PUHrp4T5SHCNwcNKNGQ8g";
@@ -9,8 +9,49 @@ var KVA_WA_DRIVE_FOLDER_NAME = "AG - Werkstatt Aufträge";
 var KVA_NACHTRAG_SHEET_ID = "1NHhS7vSJB0S9NwqoCducgjw3pcIulCQlEO_JpLg-v4g";
 var KVA_NACHTRAG_TAB = "Tabellenblatt1";
 var KVA_BRIDGE_SECRET = "ARASAKA69";
-var KVA_META_CACHE_KEY = "kva_wa_input_meta_v4";
+var KVA_META_CACHE_KEY = "kva_wa_input_meta_v5";
 var KVA_META_CACHE_TTL = 1800;
+
+function kvaExtractSheetId_(raw) {
+  var s = String(raw || "").trim();
+  if (!s) return "";
+  var m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,80})/);
+  if (m) return m[1];
+  if (/^[a-zA-Z0-9_-]{20,80}$/.test(s)) return s;
+  return "";
+}
+
+function kvaResolveTargetSheet_(rawSheetId, requireExplicit) {
+  var hasInput = rawSheetId !== undefined && rawSheetId !== null && String(rawSheetId).trim() !== "";
+  if (requireExplicit || hasInput) {
+    var id = kvaExtractSheetId_(rawSheetId);
+    if (!id) {
+      return { success: false, code: "invalid_sheet", message: "Ungültiger Google-Sheets-Link oder fehlende persönliche Sheet-ID." };
+    }
+    var ss;
+    try {
+      ss = SpreadsheetApp.openById(id);
+    } catch (e) {
+      return { success: false, code: "sheet_access", message: "Kein Zugriff auf das persönliche Sheet (" + id + "). Bitte für das Web-App-Konto als Bearbeiter freigeben." };
+    }
+    if (!ss) {
+      return { success: false, code: "sheet_access", message: "Persönliches Sheet konnte nicht geöffnet werden." };
+    }
+    var input = ss.getSheetByName(KVA_WA_INPUT_TAB);
+    var rep = ss.getSheetByName(KVA_WA_REP_TAB);
+    if (!input || !rep) {
+      return { success: false, code: "missing_tabs", message: "Im persönlichen Sheet fehlen die Tabs '" + KVA_WA_INPUT_TAB + "' und/oder '" + KVA_WA_REP_TAB + "'." };
+    }
+    return { success: true, ss: ss, sheetId: ss.getId(), sheetName: ss.getName() };
+  }
+  var fallback = kvaGetSpreadsheet_();
+  var fbInput = fallback.getSheetByName(KVA_WA_INPUT_TAB);
+  var fbRep = fallback.getSheetByName(KVA_WA_REP_TAB);
+  if (!fbInput || !fbRep) {
+    return { success: false, code: "missing_tabs", message: "Blatt '" + KVA_WA_INPUT_TAB + "' oder '" + KVA_WA_REP_TAB + "' nicht gefunden" };
+  }
+  return { success: true, ss: fallback, sheetId: fallback.getId(), sheetName: fallback.getName() };
+}
 
 function kvaGetSpreadsheet_(optSs) {
   if (optSs) return optSs;
@@ -211,10 +252,10 @@ function doGet(e) {
     return kvaJsonOut_({ success: true, version: KVA_WA_VERSION });
   }
   if (action === "meta") {
-    return kvaJsonOut_(getInputMeta(p.force === "1"));
+    return kvaJsonOut_(getInputMeta(p.force === "1", p.sheetId, p.sheetId !== undefined));
   }
   if (action === "state") {
-    return kvaJsonOut_(getCurrentSheetState());
+    return kvaJsonOut_(getCurrentSheetState(p.sheetId, p.sheetId !== undefined));
   }
 
   return HtmlService.createHtmlOutputFromFile("KVA_HUD")
@@ -230,23 +271,36 @@ function doPost(e) {
       return kvaJsonOut_({ success: false, message: "Ungültiges Secret" });
     }
     var action = String(body.action || "create").trim();
+    if (action === "validateSheet") {
+      return kvaJsonOut_(getInputMeta(true, body.sheetId, true));
+    }
     if (action === "meta") {
       if (body.carolDictionary !== undefined) {
         if (!body.secret || body.secret !== KVA_BRIDGE_SECRET) return kvaJsonOut_({ success: false });
         return kvaJsonOut_(kvaSyncCarolDictionary_(body.carolDictionary, body.carolCatalog));
       }
-      return kvaJsonOut_(getInputMeta(!!body.force));
+      return kvaJsonOut_(getInputMeta(!!body.force, body.sheetId, true));
     }
     if (action === "reset") {
-      return kvaJsonOut_(resetInput());
+      var resetTarget = kvaResolveTargetSheet_(body.sheetId, true);
+      if (!resetTarget.success) return kvaJsonOut_(resetTarget);
+      var resetRes = resetInput(resetTarget.ss);
+      resetRes.sheetId = resetTarget.sheetId;
+      resetRes.sheetName = resetTarget.sheetName;
+      return kvaJsonOut_(resetRes);
     }
     if (action === "exportNachtrag") {
-      return kvaJsonOut_(exportNachtrag(null, true));
+      var expTarget = kvaResolveTargetSheet_(body.sheetId, true);
+      if (!expTarget.success) return kvaJsonOut_(expTarget);
+      var expRes = exportNachtrag(expTarget.ss, true);
+      expRes.sheetId = expTarget.sheetId;
+      expRes.sheetName = expTarget.sheetName;
+      return kvaJsonOut_(expRes);
     }
     if (action === "state") {
-      return kvaJsonOut_(getCurrentSheetState());
+      return kvaJsonOut_(getCurrentSheetState(body.sheetId, true));
     }
-    return kvaJsonOut_(createKvaAuftrag(body));
+    return kvaJsonOut_(createKvaAuftrag(body, true));
   } catch (err) {
     return kvaJsonOut_({ success: false, message: String(err && err.message || err) });
   }
@@ -406,21 +460,27 @@ function kvaNormalizeStockId_(v) {
   return String(v || "").toUpperCase().replace(/\s+/g, "").trim();
 }
 
-function getInputMeta(force) {
+function getInputMeta(force, rawSheetId, requireExplicit) {
   try {
+    var target = kvaResolveTargetSheet_(rawSheetId, !!requireExplicit);
+    if (!target.success) return target;
+
     var cache = CacheService.getScriptCache();
+    var cacheKey = KVA_META_CACHE_KEY + "_" + target.sheetId;
     if (!force) {
-      var raw = cache.get(KVA_META_CACHE_KEY);
+      var raw = cache.get(cacheKey);
       if (raw) {
         try {
           var parsed = JSON.parse(raw);
           parsed.fromCache = true;
+          parsed.sheetId = target.sheetId;
+          parsed.sheetName = target.sheetName;
           return parsed;
         } catch (e1) {}
       }
     }
 
-    var ss = kvaGetSpreadsheet_();
+    var ss = target.ss;
     var sheet = ss.getSheetByName(KVA_WA_INPUT_TAB);
     if (!sheet) return { success: false, message: "Tab '" + KVA_WA_INPUT_TAB + "' nicht gefunden" };
 
@@ -481,22 +541,26 @@ function getInputMeta(force) {
     var metaOut = {
       success: true,
       version: KVA_WA_VERSION,
+      sheetId: target.sheetId,
+      sheetName: target.sheetName,
       workItems: workItems,
       oils: oils,
       dItems: dItems,
       actions: actions,
       parts: parts
     };
-    try { cache.put(KVA_META_CACHE_KEY, JSON.stringify(metaOut), KVA_META_CACHE_TTL); } catch (e2) {}
+    try { cache.put(cacheKey, JSON.stringify(metaOut), KVA_META_CACHE_TTL); } catch (e2) {}
     return metaOut;
   } catch (err) {
     return { success: false, message: String(err && err.message || err) };
   }
 }
 
-function getCurrentSheetState() {
+function getCurrentSheetState(rawSheetId, requireExplicit) {
   try {
-    var ss = kvaGetSpreadsheet_();
+    var target = kvaResolveTargetSheet_(rawSheetId, !!requireExplicit);
+    if (!target.success) return target;
+    var ss = target.ss;
     var inputSheet = ss.getSheetByName(KVA_WA_INPUT_TAB);
     var repSheet = ss.getSheetByName(KVA_WA_REP_TAB);
     if (!inputSheet) return { success: false, message: "Input nicht gefunden" };
@@ -514,6 +578,8 @@ function getCurrentSheetState() {
     }
     return {
       success: true,
+      sheetId: target.sheetId,
+      sheetName: target.sheetName,
       stockId: head[0] || "",
       modell: head[1] || "",
       vin: head[2] || "",
@@ -656,23 +722,27 @@ function kvaWriteBodyWorks_(inputSheet, bodyWorks) {
   kvaApplyBodyPrintMarks_(inputSheet, byAction);
 }
 
-function createKvaAuftrag(payload) {
+function createKvaAuftrag(payload, requireExplicit) {
   var lock = LockService.getScriptLock();
   var gotLock = false;
   try {
-    gotLock = lock.tryLock(45000);
-    if (!gotLock) {
-      return { success: false, message: "Werkstattauftrag gerade in Arbeit – bitte kurz erneut versuchen" };
-    }
-
     payload = payload || {};
+    var target = kvaResolveTargetSheet_(payload.sheetId, !!requireExplicit);
+    if (!target.success) return target;
+
     var stockId = kvaNormalizeStockId_(payload.stockId);
     var modell = String(payload.modell || "").trim();
     var vin = String(payload.vin || "").trim().toUpperCase();
+    var orderer = String(payload.orderer || "").trim();
 
     if (!stockId) return { success: false, message: "Stock-ID fehlt" };
     if (!modell) return { success: false, message: "Modell fehlt" };
     if (!vin) return { success: false, message: "VIN fehlt" };
+
+    gotLock = lock.tryLock(45000);
+    if (!gotLock) {
+      return { success: false, message: "Werkstattauftrag gerade in Arbeit – bitte kurz erneut versuchen" };
+    }
 
     var workRows = payload.workRows || [];
     var dRows = payload.dRows || [];
@@ -692,7 +762,7 @@ function createKvaAuftrag(payload) {
     var nach = String(payload.nach || "").toLowerCase().trim();
     var nachDatum = String(payload.nachDatum || "").trim();
 
-    var ss = kvaGetSpreadsheet_();
+    var ss = target.ss;
     var inputSheet = ss.getSheetByName(KVA_WA_INPUT_TAB);
     var repSheet = ss.getSheetByName(KVA_WA_REP_TAB);
     if (!inputSheet || !repSheet) {
@@ -843,6 +913,9 @@ function createKvaAuftrag(payload) {
     return {
       success: true,
       version: KVA_WA_VERSION,
+      sheetId: target.sheetId,
+      sheetName: target.sheetName,
+      orderer: orderer,
       stockId: stockId,
       modell: modell,
       vin: vin,

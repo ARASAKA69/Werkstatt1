@@ -505,9 +505,18 @@ function submitAuftrag() {
     if (res.pdfB64) {
       links += ' <a class="btn btn-gold" download="' + esc(res.fileName) + '" href="data:application/pdf;base64,' + res.pdfB64 + '">PDF herunterladen</a>';
     }
-    setStatus("ok", "<span><b>" + esc(res.fileName) + "</b> erfolgreich erstellt"
-      + (res.driveSaved ? " &amp; in 'AG - Werkstatt Aufträge' gespeichert!" : " (Drive-Hinweis: " + esc(res.driveError) + ")")
-      + "</span><div>" + links + "</div>");
+    var issues = [];
+    if (res.driveSaved === false) {
+      issues.push("Drive: " + (res.driveError || "nicht gespeichert"));
+    }
+    if (payload.runUebertrag && (!res.uebertrag || !res.uebertrag.success)) {
+      issues.push("Nachtrag: " + ((res.uebertrag && res.uebertrag.message) || "fehlgeschlagen"));
+    }
+    if (issues.length) {
+      setStatus("err", "<span><b>" + esc(res.fileName) + "</b> erstellt, aber Teilfehler: " + esc(issues.join(" · ")) + "</span><div>" + links + "</div>");
+    } else {
+      setStatus("ok", "<span><b>" + esc(res.fileName) + "</b> erfolgreich erstellt &amp; in 'AG - Werkstatt Aufträge' gespeichert!</span><div>" + links + "</div>");
+    }
   }).withFailureHandler(function(err) {
     $("btnCreate").disabled = false;
     setStatus("err", "<span>Fehler: " + esc(err && err.message || err) + "</span>");
