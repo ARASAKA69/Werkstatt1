@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.5
+// @version      1.7.6
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.5';
+  var VER = '1.7.6';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -25,6 +25,7 @@
   var STORE_URL_KEY = 'kva_wa_webapp_url_v1';
   var STORE_META_KEY = 'kva_wa_meta_cache_v3';
   var STORE_CATALOG_KEY = 'kva_wa_carol_codes_v1';
+  var STORE_LABELS_KEY = 'kva_wa_carol_labels_v1';
   var STORE_AUTO_PARTS_KEY = 'kva_wa_auto_parts_sid';
 
   var FALLBACK_META = {
@@ -359,6 +360,24 @@
         break;
       }
     }
+    return groups;
+  }
+
+  function pageServiceGroups() {
+    var lines = getPageTextWithoutDrawer().split(/\n/).map(function (line) { return line.trim(); });
+    var groups = [];
+    lines.forEach(function (line, index) {
+      if (line.length > 180 || !/[-–—]\s*Workshop Hemau(?![a-z])/i.test(line)) return;
+      var name = line.split(/[-–—]\s*Workshop Hemau(?![a-z])/i)[0].trim();
+      if (!name) return;
+      var count = '';
+      lines.slice(index, index + 4).some(function (next) {
+        var match = next.match(/(\d+)\s+services?\s*\|/i);
+        if (match) count = match[1];
+        return !!match;
+      });
+      groups.push(diagnosticPartner(name) + (allowedPartner(name) ? '' : ' (ausgelassen)') + (count ? ': ' + count + ' Services' : ''));
+    });
     return groups;
   }
 
@@ -790,6 +809,7 @@
     ['front-right-fender', 'Kotflügel vorne rechts'],
     ['rear-left-fender', 'Kotflügel hinten links'],
     ['rear-right-fender', 'Kotflügel hinten rechts'],
+    ['rear-wiper', 'Heckwischer'],
     ['rear-left-door', 'Tür hinten links'],
     ['rear-right-door', 'Tür hinten rechts'],
     ['front-left-door', 'Tür vorne links'],
@@ -819,7 +839,54 @@
     var mirror = normTxt(text).match(/^(?:aussenspiegel ?gehaeuse|spiegelgehaeuse|spiegelkappe|aussenspiegelkappe) (links|rechts)$/);
     if (mirror) return 'Außenspiegelgehäuse ' + mirror[1];
     if (/^dellen? (?:druecken|entfernen|ausdruecken)$/.test(normTxt(text))) return 'Delle drücken';
-    return CAROL_LABELS.get(text) || text;
+    return CAROL_LABELS.get(text) || learnedLabelMap().get(text) || text;
+  }
+
+  var learnedLabels = null;
+
+  function codeLike(value) {
+    return /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)+$/.test(value || '');
+  }
+
+  function germanLabel(value) {
+    return typeof value === 'string' && /^[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß0-9 ()\/+-]{1,79}$/.test(value)
+      && !codeLike(value) && diagnosticLabel(value) === value;
+  }
+
+  function learnedLabelMap() {
+    if (learnedLabels) return learnedLabels;
+    learnedLabels = new Map();
+    try {
+      var stored = typeof GM_getValue === 'function' ? JSON.parse(GM_getValue(STORE_LABELS_KEY, '{}')) : {};
+      Object.keys(stored || {}).slice(0, 1000).forEach(function (code) {
+        if (codeLike(code) && !CAROL_LABELS.has(code) && germanLabel(stored[code])) learnedLabels.set(code, stored[code]);
+      });
+    } catch (e) {}
+    return learnedLabels;
+  }
+
+  function saveLearnedLabels() {
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(STORE_LABELS_KEY, JSON.stringify(Object.fromEntries(learnedLabelMap())));
+    } catch (e) {}
+  }
+
+  function learnLabel(code, label) {
+    var map = learnedLabelMap();
+    if (!codeLike(code) || CAROL_LABELS.has(code) || map.has(code) || !germanLabel(label) || map.size >= 1000) return;
+    map.set(code, label);
+    saveLearnedLabels();
+  }
+
+  function sameSides(code, label) {
+    var parts = code.split(/[-_]|(?=[A-Z])/).map(function (part) { return part.toLowerCase(); });
+    var text = normTxt(label);
+    return [
+      [['left'], /\blinks\b/], [['right'], /\brechts\b/],
+      [['front'], /\b(?:vorne?|front)/], [['rear', 'back'], /\b(?:hinten|heck)/]
+    ].every(function (side) {
+      return !side[0].some(function (word) { return parts.indexOf(word) >= 0; }) || side[1].test(text);
+    });
   }
 
   function normalizePosition(entry) {
@@ -943,6 +1010,7 @@
       'API: ' + state.diagnostic.api,
       'API-Datentypen: ' + JSON.stringify(state.diagnostic.typen),
       'Automatisch geöffnet: ' + (state.diagnostic.geoeffnet.join(', ') || 'keine Partnerbereiche'),
+      'Partnerbereiche auf der Seite: ' + ((state.diagnostic.bereiche || []).join(', ') || 'keine gefunden'),
       'Einlesen: ' + state.diagnostic.status,
       'Gruppen P1, P2 … gelten nur innerhalb dieses Berichts.',
       'Offene Zuordnungen (' + open.length + '):'
@@ -954,8 +1022,11 @@
     });
     var codes = Array.from(observedCodes).sort();
     report.push('Beobachtete API-Codes (' + codes.length + ', ' + (state.diagnostic.katalogLokal ? 'lokal' : 'Sitzung') + '):');
+    var learned = learnedLabelMap();
     codes.forEach(function (code) {
-      report.push(CAROL_LABELS.has(code) ? code + ' → ' + CAROL_LABELS.get(code) : code);
+      if (CAROL_LABELS.has(code)) report.push(code + ' → ' + CAROL_LABELS.get(code));
+      else if (learned.has(code)) report.push(code + ' → ' + learned.get(code) + ' (gelernt)');
+      else report.push(code);
     });
     return report.join('\n');
   }
@@ -1055,10 +1126,48 @@
     });
   }
 
+  function mergeRow(entry, row) {
+    if (entry.trace) entry.trace.quelle += ' + ' + row.trace.quelle;
+    entry.partner = entry.partner || row.partner;
+    entry.status = entry.status || row.status;
+    if (!entry.damage && row.damage) entry.damage = row.damage;
+    if (row.cardComment) entry.cardComment = row.cardComment;
+    if (row.children) entry.children = row.children;
+    entry.spare = entry.spare || row.spare;
+    entry.spareStatus = entry.spareStatus || row.spareStatus;
+    entry.comment = joinComments(entry.comment, row.comment);
+  }
+
+  function learnFromCards(merged, newCards, fromCard) {
+    var openApi = merged.filter(function (entry) {
+      return entry.entityType === 'DAMAGE' && entry.confirmed && !fromCard.has(entry)
+        && codeLike(entry.component) && !excludedPosition(entry);
+    });
+    newCards.forEach(function (row) {
+      var cards = newCards.filter(function (other) { return other.service === row.service; });
+      var apis = openApi.filter(function (entry) { return entry.service === row.service; });
+      if (cards.length !== 1 || apis.length !== 1) return;
+      var entry = apis[0];
+      var code = entry.component;
+      if (!sameSides(code, row.component) || (entry.partner && allowedPartner(entry.partner) !== allowedPartner(row.partner))) return;
+      learnLabel(code, row.component);
+      if (codeLike(entry.damage) && row.damage) {
+        learnLabel(entry.damage, row.damage);
+        entry.damage = row.damage;
+      }
+      entry.component = row.component;
+      mergeRow(entry, row);
+      traceResult(row, 'Zusammengeführt, gelernt: ' + code);
+      merged.splice(merged.indexOf(row), 1);
+    });
+  }
+
   function mergeVisiblePositions(api, visible) {
     var merged = mergeDamageSpareParts(api);
     var cards = visible.filter(function (row) { return !row.spare; });
     var parts = visible.filter(function (row) { return row.spare; });
+    var newCards = [];
+    var fromCard = new Set();
     cards.concat(parts).forEach(function (row) {
       row.trace = positionTrace(row, row.spare ? 'Ersatzteiltabelle' : 'Servicekarte');
       normalizePosition(row);
@@ -1068,6 +1177,7 @@
       });
       if (!matches.length) {
         merged.push(row);
+        if (!row.spare && row.component && allowedPartner(row.partner) && commissionedPosition(row) && !excludedPosition(row)) newCards.push(row);
         return;
       }
       if (matches.length !== 1) {
@@ -1091,16 +1201,10 @@
         return;
       }
       traceResult(row, 'Zusammengeführt');
-      if (entry.trace) entry.trace.quelle += ' + ' + row.trace.quelle;
-      entry.partner = entry.partner || row.partner;
-      entry.status = entry.status || row.status;
-      if (!entry.damage && row.damage) entry.damage = row.damage;
-      if (row.cardComment) entry.cardComment = row.cardComment;
-      if (row.children) entry.children = row.children;
-      entry.spare = entry.spare || row.spare;
-      entry.spareStatus = entry.spareStatus || row.spareStatus;
-      entry.comment = joinComments(entry.comment, row.comment);
+      if (!row.spare) fromCard.add(entry);
+      mergeRow(entry, row);
     });
+    learnFromCards(merged, newCards, fromCard);
     var linkedPartners = new Map();
     merged.forEach(function (entry) {
       if (!entry.partnerId || !entry.partner || excludedPosition(entry)) return;
@@ -1130,11 +1234,18 @@
     return /^(diagnose|diagnosis|diagnostics?)$/.test(normTxt(value));
   }
 
+  function shortNote(value) {
+    var text = joinComments(value);
+    if (!text || text.length > 150 || /^[=+@-]/.test(text) || !/[a-zäöüß]{3}/i.test(text)) return '';
+    if (/\b(?:[PBCU][0-9A-F]{4}(?:[0-9A-F]{2})?|DTCs?|OBD2?|Fehlercodes?|open circuit|short circuit|fault code|present fault|sporadic fault)\b/i.test(text)) return '';
+    if (/^(?:siehe )?(?:bericht|protokoll|diagnose|dokument|anhang)$/.test(normTxt(text))) return '';
+    return text;
+  }
+
   function diagnosisWork(entry) {
     if (!allowedPartner(entry.partner)) return null;
-    var text = joinComments(entry.cardComment || entry.serviceComment || entry.comment);
-    if (!text || text.length > 150 || /^[=+@-]/.test(text) || !/[a-zäöüß]{3}/i.test(text)) return null;
-    if (/\b(?:[PBCU][0-9A-F]{4}(?:[0-9A-F]{2})?|DTCs?|OBD2?|Fehlercodes?|open circuit|short circuit|fault code|present fault|sporadic fault)\b/i.test(text)) return null;
+    var text = shortNote(entry.cardComment || entry.serviceComment || entry.comment);
+    if (!text) return null;
     var fields = Object.assign({}, entry, { service: 'Mechanikhinweis', comment: text });
     if (isDiagnosis(fields.type)) fields.type = '';
     if (isDiagnosis(fields.spareService)) fields.spareService = '';
@@ -1150,7 +1261,6 @@
         return fields;
       }
     }
-    if (/^(?:siehe )?(?:bericht|protokoll|diagnose|dokument|anhang)$/.test(normalized)) return null;
     fields.workNote = text;
     return fields;
   }
@@ -1161,7 +1271,7 @@
     return entry.excluded || !text
       || /\.(pdf|jpg|jpeg|png|webp|gif|bmp|heic|docx?|xlsx?)\b/i.test(label)
       || /\b(imperfections?|diagnos\w*|hu|hauptuntersuchung|nachuntersuchung|main inspection|reinspection|re inspection|gtue|gtu|aussenreinigung|innenreinigung|fahrzeugreinigung|aufbereitung|fotos?|photos?|cleaning|marketing bilder|dokumente?|documents?|obd bericht|service nachweis|service buch|zulassungsbescheinigung)\b/.test(text)
-      || /\b(in anderer dienstleistung enthalten|included in another service|part of other service|post vehicle inspection|general check)\b/.test(text)
+      || /\b(in anderer dienstleistung enthalten|included in another service|part of other service|post vehicle inspection|car inspection|general check)\b/.test(text)
       || /\b(declined|rejected|cancelled|canceled|storniert|abgelehnt|nicht beauftragt|not commissioned|not assigned)\b/.test(normTxt([entry.status, entry.spareStatus].join(' ')));
   }
 
@@ -1187,6 +1297,9 @@
       normalizePosition(entry);
       var label = [entry.component, entry.service].filter(Boolean).join(' ');
       if (!label || (!entry.component && entry.service === 'Andere' && (!entry.partner || /^ABE\b/i.test(entry.comment)))) return traceResult(entry, 'Keine Arbeitsposition');
+      if (!entry.component && entry.service === 'Andere' && !entry.workNote) {
+        entry.workNote = shortNote(entry.cardComment || entry.serviceComment || entry.comment);
+      }
       var core = expandText(label);
       var tire = entry.spare && /\breifen (vorne|hinten) (links|rechts) (erneuern|ersetzen)\b/.test(core);
       var maintenance = entry.spare && knownMaintenance(entry)
@@ -1246,7 +1359,7 @@
     var note = raw.split(/\s*·\s*|\s+\/\/|\s+[-–]\s+|\b(?:lieferant|versand|bestellt|n4p\w*|art(?:ikel)?[. -]?nr|teilenummer|preis|kosten)\b|\b\d{5,}\b|\b\d+(?:[.,]\d+)?\s*(?:€|EUR\b)/i)[0]
       .replace(/[,;:\s-]+$/, '').trim();
     if (!note || /^[=+\-@]/.test(note) || !/[a-zäöüß]{3}/i.test(note) || /\b(?:diagnose|fehlercode|obd|[PBCU]\d[0-9a-f]{3})\b/i.test(note)) {
-      return entry.component && !/^(?:damage-|[=+\-@])/i.test(entry.component) ? entry.component + ' ersetzen' : '';
+      return entry.component && !codeLike(entry.component) && !/^(?:damage-|[=+\-@])/i.test(entry.component) ? entry.component + ' ersetzen' : '';
     }
     return note;
   }
@@ -1506,6 +1619,7 @@
       state.loadedStock = state.stockId;
       diagnostic.status = parsed.items.length + ' erkannt, ' + (state.warnings.length + state.unmatched.length) + ' Hinweise';
       try {
+        diagnostic.bereiche = pageServiceGroups();
         finishDiagnostic(diagnostic, api, visible);
       } catch (err) {
         diagnostic.status += ' – Diagnose unvollständig';
@@ -2225,12 +2339,20 @@
       + '<p>Letzter Scan und lokal beobachtete Codes. Ohne Fahrzeugdaten, Kommentare oder Anmeldedaten.</p>'
       + '<textarea aria-label="Diagnosebericht" readonly spellcheck="false"></textarea>'
       + '<div class="kva-debug-actions"><span role="status" aria-live="polite"></span>'
+      + '<button type="button" class="kva-ibtn" id="kva-debug-reset">Gelernte Begriffe löschen</button>'
       + '<button type="button" class="kva-ibtn" id="kva-debug-copy">Alles kopieren</button></div>';
     var text = dialog.querySelector('textarea');
     var status = dialog.querySelector('[role="status"]');
     text.value = diagnosticText();
     dialog.querySelector('#kva-debug-close').addEventListener('click', function () { dialog.close(); });
     dialog.addEventListener('close', function () { dialog.remove(); }, { once: true });
+    dialog.querySelector('#kva-debug-reset').addEventListener('click', function () {
+      if (!window.confirm('Alle gelernten Carol-Begriffe löschen? Danach bitte neu einlesen.')) return;
+      learnedLabelMap().clear();
+      saveLearnedLabels();
+      text.value = diagnosticText();
+      status.textContent = 'Gelernte Begriffe gelöscht. Bitte neu einlesen.';
+    });
     dialog.querySelector('#kva-debug-copy').addEventListener('click', async function () {
       if (state.refId !== kvaCurrentRefurbishmentId()) {
         dialog.close();
@@ -2273,6 +2395,8 @@
       + '#kva-diagnostic p{margin:12px 16px;color:#b4c2d6;}'
       + '#kva-diagnostic textarea{display:block;box-sizing:border-box;width:calc(100% - 32px);height:55vh;margin:0 16px;padding:12px;border:1px solid #283246;border-radius:8px;color:#deebff;background:#090c11;resize:vertical;font:12px/1.6 Consolas,monospace;}'
       + '#kva-diagnostic .kva-debug-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;color:#f2cc60;}'
+      + '#kva-diagnostic .kva-debug-actions span{flex:1;}'
+      + '#kva-debug-reset{padding:9px 12px;white-space:nowrap;}'
       + '#kva-debug-copy{background:#f2cc60;color:#0d1117;padding:9px 16px;white-space:nowrap;}'
       + '.kva-ibtn{background:#1b2333;border:1px solid #2d3a52;color:#eef2f7;border-radius:7px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;}'
       + '.kva-ibtn:hover{border-color:#f2cc60;color:#f2cc60;}'
