@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.2
+// @version      1.7.3
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.2';
+  var VER = '1.7.3';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -491,6 +491,10 @@
 
     function addStructuredItem(entry) {
       if (!entry || !entry.partner || !entry.service) return;
+      if (isDiagnosis(entry.service)) {
+        out.items.push(entry);
+        return;
+      }
       if (excludedPosition(entry)) {
         if (/^in anderer dienstleistung enthalten$/i.test(entry.service) && !excludedPosition({ service: 'Wartung', component: entry.component, damage: entry.damage })
             && /\bbei wartung hinzugefügt\b/i.test(entry.comment || '')) {
@@ -881,6 +885,7 @@
   }
 
   function positionKey(entry) {
+    if (isDiagnosis(entry.service)) return 'diagnose|' + normTxt(entry.serviceComment || entry.comment);
     return [expandText(entry.service), expandText(entry.component), normTxt(entry.workNote)].join('|');
   }
 
@@ -942,6 +947,35 @@
       || /^team matijevic gbr$/.test(name);
   }
 
+  function isDiagnosis(value) {
+    return /^(diagnose|diagnosis|diagnostics?)$/.test(normTxt(value));
+  }
+
+  function diagnosisWork(entry) {
+    if (!allowedPartner(entry.partner)) return null;
+    var text = joinComments(entry.cardComment || entry.serviceComment || entry.comment);
+    if (!text || text.length > 150 || /^[=+@-]/.test(text) || !/[a-zäöüß]{3}/i.test(text)) return null;
+    if (/\b(?:[PBCU][0-9A-F]{4}(?:[0-9A-F]{2})?|DTCs?|OBD2?|Fehlercodes?|open circuit|short circuit|fault code|present fault|sporadic fault)\b/i.test(text)) return null;
+    var fields = Object.assign({}, entry, { service: 'Mechanikhinweis', comment: text });
+    if (isDiagnosis(fields.type)) fields.type = '';
+    if (isDiagnosis(fields.spareService)) fields.spareService = '';
+    if (excludedPosition(fields)) return null;
+    fields.component = '';
+    fields.damage = '';
+    var normalized = normTxt(text);
+    if (/\bfehlerspeicher\b/.test(normalized)) {
+      if (/\b(nicht|kein\w*|leer|geloescht)\b/.test(normalized)) return null;
+      if (/\b(loeschen|fehlermeldungen im fehlerspeicher)\b/.test(normalized)) {
+        fields.service = 'Fehlerspeicher löschen';
+        fields.comment = '';
+        return fields;
+      }
+    }
+    if (/^(?:siehe )?(?:bericht|protokoll|diagnose|dokument|anhang)$/.test(normalized)) return null;
+    fields.workNote = text;
+    return fields;
+  }
+
   function excludedPosition(entry) {
     var label = [entry.service, entry.spareService, entry.component, entry.damage, entry.type].join(' ');
     var text = normTxt(label);
@@ -959,6 +993,10 @@
     var reviews = new Set();
     var missingPartner = false;
     entries.forEach(function (entry) {
+      if (isDiagnosis(entry.service)) {
+        entry = diagnosisWork(entry);
+        if (!entry) return;
+      }
       if (excludedPosition(entry)) return;
       normalizePosition(entry);
       var label = [entry.component, entry.service].filter(Boolean).join(' ');
