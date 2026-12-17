@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.13
+// @version      1.7.14
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.13';
+  var VER = '1.7.14';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -502,7 +502,7 @@
       || bodyText.match(/Main\s+inspection\s*\(HU\)\s*performed\s*on[\s\n:]*([^\n\r]+)/i);
     if (mHuDone) out.huDoneDate = normalizeGermanDate(mHuDone[1].trim());
 
-    if (/HU\s+nicht\s+bestanden|HU\s+failed|Nachuntersuchung\s+erforderlich/i.test(bodyText)) {
+    if (/HU(?:\s+Bericht)?\s+nicht\s+bestanden|HU\s+failed|Nachuntersuchung\s+erforderlich/i.test(bodyText)) {
       out.huStatus = 'failed';
     } else if (/HU\s+bestanden|HU\s+passed|HU\s+Bericht\s+Verfügbar[\s\n:]*Ja/i.test(bodyText)) {
       out.huStatus = 'passed';
@@ -1349,7 +1349,7 @@
     var normalized = normTxt(text);
     if (/\bfehlerspeicher\b/.test(normalized)) {
       if (/\b(nicht|kein\w*|leer|geloescht)\b/.test(normalized)) return null;
-      if (/\b(loeschen|fehlermeldungen im fehlerspeicher)\b/.test(normalized)) {
+      if (!/\bneu bewerten\b/.test(normalized) && /\b(loeschen|fehlermeldungen im fehlerspeicher)\b/.test(normalized)) {
         fields.service = 'Fehlerspeicher löschen';
         fields.comment = '';
         return fields;
@@ -1469,6 +1469,7 @@
 
   function workText(entry) {
     var raw = joinComments(entry.workNote || entry.cardComment || entry.serviceComment || entry.comment);
+    raw = raw.replace(/\s*\/\/\s*(?:EQA\s*:\s*)?ABE\b.*$/i, '').replace(/\s+KBA\s*[:#-]?\s*\d{5}\.?\s*$/i, '');
     raw = raw.split(/\bEQA\s*:\s*/i).pop();
     return raw.split(/\s*·\s*|\s+\/\/|\s+[-–]\s+|\b(?:etn|oe(?:m)?|lieferant|versand|bestellt|n4p\w*|art(?:ikel)?[. -]?nr|teilenummer|preis|kosten)\b|\b\d{5,}\b|\b\d+(?:[.,]\d+)?\s*(?:€|EUR\b)/i)[0]
       .replace(/[,;:\s-]+$/, '').trim();
@@ -1571,7 +1572,9 @@
 
       if (normTxt(entry.component) === 'batterie' && /^(?:Andere|Reparieren)$/i.test(entry.service)) {
         var instruction = normTxt(workText(entry));
-        if (/^(?:(?:please )?(?:re)?charge (?:the )?battery|(?:batterie )?(?:nach)?laden(?: und (?:erneut )?pruefen)?)$/.test(instruction)) {
+        var noPowerRepair = isRepair(entry.service) && normTxt(entry.damage) === 'keine leistung'
+          && !joinComments(entry.cardComment, entry.serviceComment, entry.comment);
+        if (noPowerRepair || /^(?:(?:please )?(?:re)?charge (?:the )?battery|(?:batterie )?(?:nach)?laden(?: und (?:erneut )?pruefen)?)$/.test(instruction)) {
           key = 'batterie laden und pruefen';
         } else if (/^(?:batterie )?(?:ersetzen|erneuern)$/.test(instruction)) {
           key = 'batterie ersetzen';
