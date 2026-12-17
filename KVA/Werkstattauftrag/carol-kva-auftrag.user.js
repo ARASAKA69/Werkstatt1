@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.10
+// @version      1.7.13
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.10';
+  var VER = '1.7.13';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -301,13 +301,6 @@
     return new RegExp('\\b' + String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b').test(hay || '');
   }
 
-  function hasAllWords(hay, words) {
-    for (var i = 0; i < words.length; i++) {
-      if (!hasWord(hay, words[i])) return false;
-    }
-    return true;
-  }
-
   function hasPhrase(hay, phrase) {
     return (' ' + collapseDoubleConsonants(hay) + ' ').indexOf(' ' + collapseDoubleConsonants(phrase) + ' ') !== -1;
   }
@@ -325,6 +318,8 @@
     if (fab) fab.style.display = prevFab;
     return txt;
   }
+
+  var FICHTEL_PARTNER = 'kfz dellentechnik reinhold fichtel';
 
   function servicePartnerKey(text) {
     var name = String(text || '').normalize('NFC').replace(/ć/gi, 'c');
@@ -637,22 +632,8 @@
     return out;
   }
 
-  function findItemByTokens(items, tokens) {
-    if (!items || !tokens || !tokens.length) return null;
-    for (var i = 0; i < items.length; i++) {
-      var n = collapseDoubleConsonants(items[i].label);
-      var ok = true;
-      for (var t = 0; t < tokens.length; t++) {
-        var tok = collapseDoubleConsonants(tokens[t]);
-        if (!hasWord(n, tok) && n.indexOf(tok) === -1) { ok = false; break; }
-      }
-      if (ok) return items[i];
-    }
-    return null;
-  }
-
   function findExactSheetPart(componentText, allText) {
-    var parts = (state.meta && state.meta.parts && state.meta.parts.length) ? state.meta.parts : FALLBACK_META.parts;
+    var parts = (state.meta && state.meta.parts) || FALLBACK_META.parts;
     var compNorm = collapseDoubleConsonants(componentText);
     var allNorm = collapseDoubleConsonants(allText);
 
@@ -660,18 +641,7 @@
       for (var i = 0; i < parts.length; i++) {
         if (collapseDoubleConsonants(parts[i].label) === compNorm) return parts[i];
       }
-      var bestPart = null;
-      var bestLen = 0;
-      for (var j = 0; j < parts.length; j++) {
-        var pNorm = collapseDoubleConsonants(parts[j].label);
-        if (pNorm.length >= 4 && hasPhrase(compNorm, pNorm)) {
-          if (pNorm.length > bestLen) {
-            bestLen = pNorm.length;
-            bestPart = parts[j];
-          }
-        }
-      }
-      if (bestPart) return bestPart;
+      return null;
     }
 
     var bestFromAll = null;
@@ -1047,6 +1017,7 @@
   function diagnosticPartner(partner) {
     var key = servicePartnerKey(partner);
     if (!key) return 'unbekannt';
+    if (key === FICHTEL_PARTNER) return 'KFZ-Dellentechnik';
     if (allowedPartner(partner)) return key;
     if (/\bgt(?:ue|u)\b/.test(key)) return 'GTÜ';
     return key === 'autohero hemau' ? 'Autohero Hemau' : 'anderer Partner';
@@ -1295,7 +1266,7 @@
           return review(row, 'keine eindeutige Freigabe');
         }
         merged.push(row);
-        if (!row.spare && row.component && allowedPartner(row.partner) && commissionedPosition(row) && !excludedPosition(row)) newCards.push(row);
+        if (!row.spare && row.component && allowedPartner(row.partner, row.service) && commissionedPosition(row) && !excludedPosition(row)) newCards.push(row);
         return;
       }
       if (matches.length !== 1) {
@@ -1313,7 +1284,7 @@
         return;
       }
       var entry = matches[0];
-      if (entry.partner && row.partner && allowedPartner(entry.partner) !== allowedPartner(row.partner)) {
+      if (entry.partner && row.partner && allowedPartner(entry.partner, entry.service) !== allowedPartner(row.partner, row.service)) {
         entry.excluded = true;
         return review(row, 'widersprüchliche Partner');
       }
@@ -1341,8 +1312,9 @@
     return merged.filter(function (entry) { return !entry.coveredByCard; });
   }
 
-  function allowedPartner(raw) {
+  function allowedPartner(raw, service) {
     var name = servicePartnerKey(raw);
+    if (name === FICHTEL_PARTNER) return service === undefined || service === 'Delle drücken';
     return /^(?:autohero hemau )?(?:mechanik|lack (?:und )?dell(?:e|en)|lack|dell(?:e|en))$/.test(name)
       || /^team matijevic gbr$/.test(name);
   }
@@ -1360,10 +1332,11 @@
   }
 
   function diagnosisWork(entry) {
-    if (!allowedPartner(entry.partner)) return null;
-    var text = shortNote(entry.cardComment || entry.serviceComment || entry.comment);
+    if (!allowedPartner(entry.partner, entry.service)) return null;
+    var raw = strVal(entry.cardComment || entry.serviceComment || entry.comment).replace(/^EQA\s*:\s*/i, '');
+    var fixMemory = /^fehlerspeicher pruefen (?:u|und) beheben(?: siehe obd bericht)?$/.test(normTxt(raw));
+    var text = fixMemory ? 'Fehlerspeicher löschen' : shortNote(raw);
     if (!text) return null;
-    text = text.replace(/^EQA\s*:\s*/i, '');
     if (/^HU-Mangel\s+["„].+["“]\s+Diagnose durchführen\.?$/i.test(text)) {
       text = text.replace(/Diagnose durchführen\.?$/i, 'prüfen');
     }
@@ -1397,7 +1370,7 @@
   }
 
   function requiresConfirmation(entry) {
-    return isRepair(entry.service) || entry.service === 'Andere';
+    return isRepair(entry.service) || entry.service === 'Andere' || servicePartnerKey(entry.partner) === FICHTEL_PARTNER;
   }
 
   function commissionedPosition(entry) {
@@ -1431,20 +1404,20 @@
       normalizePosition(entry);
       var label = [entry.component, entry.service].filter(Boolean).join(' ');
       if (!label) return traceResult(entry, 'Keine Arbeitsposition');
-      if (!entry.component && entry.service === 'Andere') {
+      if (entry.service === 'Andere') {
         var task = workText(entry);
-        if (!entry.partner || /^ABE\b/i.test(task)) return traceResult(entry, 'Keine Arbeitsposition');
+        if ((!entry.component && !entry.partner) || /^ABE\b/i.test(task)) return traceResult(entry, 'Keine Arbeitsposition');
         entry.workNote = shortNote(task);
-      }
-      if (entry.service === 'Andere' && normTxt(entry.component) === 'kuehlfluessigkeitsstand'
-          && /^(?:add coolant|kuehlmittel (?:auf|nach)fuellen)$/.test(normTxt(workText(entry)))) {
-        entry.workNote = 'Kühlmittel auffüllen';
+        if (normTxt(entry.component) === 'kuehlfluessigkeitsstand'
+            && /^(?:add coolant|kuehlmittel (?:auf|nach)fuellen)$/.test(normTxt(task))) {
+          entry.workNote = 'Kühlmittel auffüllen';
+        }
       }
       var core = expandText(label);
       var tire = entry.spare && /\breifen (vorne|hinten) (links|rechts) (erneuern|ersetzen)\b/.test(core);
       var maintenance = entry.spare && knownMaintenance(entry)
         && (entry.confirmed || /^(bestellt|angeliefert|(?:spare parts? )?(?:ordered|delivered))$/.test(normTxt(entry.spareStatus)));
-      if (entry.partner && !allowedPartner(entry.partner)) return traceResult(entry, 'Partner ausgeschlossen');
+      if (entry.partner && !allowedPartner(entry.partner, entry.service)) return traceResult(entry, 'Partner oder Dienstleistung ausgeschlossen');
       var commissioned = commissionedPosition(entry);
       var oilInfo = /^(wartung|maintenance)$/.test(core) && (
         /\b(motoroel\w*|motorenoel|engine oil|viskositaet)\b/.test(normTxt(entry.comment))
@@ -1476,7 +1449,7 @@
     });
     entries.forEach(function (main) {
       if (main.service !== 'Wartung' || main.valueState !== 'DECLINED' || !main.cardComment
-          || !allowedPartner(main.partner) || !commissionedPosition(main)) return;
+          || !allowedPartner(main.partner, main.service) || !commissionedPosition(main)) return;
       var confirmedOil = selected.some(function (child) {
         return child.confirmed && child.service === CAROL_LABELS.get('ENGINE_OIL_INCLUDING_FILTER_CHANGE')
           && servicePartnerKey(child.partner) === servicePartnerKey(main.partner)
@@ -1502,16 +1475,52 @@
   }
 
   function mechanicalNote(entry) {
-    if (isRepair(entry.service)) {
-      var part = strVal(entry.component);
-      if (!/^[a-zäöüß][a-zäöüß0-9 /()-]{1,99}$/i.test(part) || /^damage-|^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(part)) return '';
-      return part + ' reparieren';
+    function readable(value) {
+      var text = strVal(value);
+      if (codeLike(text) || text.includes('_') || /^[A-Z0-9]+$/.test(text) || diagnosticLabel(text) !== text) return '';
+      return shortNote(text);
     }
-    var note = workText(entry);
-    if (!note || /^[=+\-@]/.test(note) || !/[a-zäöüß]{3}/i.test(note) || /\b(?:diagnose|fehlercode|obd|[PBCU]\d[0-9a-f]{3})\b/i.test(note)) {
-      return entry.component && !codeLike(entry.component) && !/^(?:damage-|[=+\-@])/i.test(entry.component) ? entry.component + ' ersetzen' : '';
+    var part = readable(entry.component);
+    if (isRepair(entry.service)) return part ? part + ' reparieren' : '';
+    var replace = /^(ersetzen|replace)$/i.test(entry.service);
+    if (replace || entry.workNote) {
+      var note = shortNote(workText(entry));
+      if (note && !/\bdiagnose\b/i.test(note) && !codeLike(note) && !/^[A-Z0-9_]+$/.test(note)) {
+        if (part && /^(?:prüfen|einstellen|befestigen|reinigen|nachstellen|erneuern|ersetzen|reparieren)$/i.test(note)) {
+          return part + ' ' + note.toLowerCase();
+        }
+        return note;
+      }
+      return replace && part ? part + ' ersetzen' : '';
     }
-    return note;
+    if (entry.service === 'Andere' || (entry.component && !part)) return '';
+    var service = readable(entry.service);
+    if (!service || (!part && /^(?:prüfen|einstellen|befestigen|reinigen|erneuern|lackieren|beilackieren|delle drücken)$/i.test(service))) return '';
+    if (!part || hasPhrase(service, part)) return service;
+    return shortNote(part + ' ' + service.charAt(0).toLowerCase() + service.slice(1));
+  }
+
+  function sheetWorkKey(text) {
+    return expandText(text)
+      .replace(/^(?:motorolwechsel|oelwechsel|motoroelwechsel)(?: inkl filterersatz)?$/, 'motoroelwechsel inkl filterersatz')
+      .replace(/^(?:innenraum ?filter|pollenfilter)(?: ersetzen| wechseln)?$/, 'innenraum filter ersetzen')
+      .replace(/^luftfilter(?: motor)?(?: ersetzen| wechseln)?$/, 'luftfilter motor ersetzen')
+      .replace(/^luftfilter hochvolt(?:batterie)?(?: ersetzen| wechseln)?$/, 'luftfilter hochvoltbatterie ersetzen')
+      .replace(/^(kraftstofffilter|schluesselbatterie|getriebeoel|keilriemen|zahnriemen)(?: wechseln| erneuern)?$/, '$1 ersetzen')
+      .replace(/^(antenne|windschutzscheibe|batterie) (?:wechseln|erneuern)$/, '$1 ersetzen')
+      .replace(/^bremsfluessigkeit(?: ersetzen)?$/, 'bremsfluessigkeit wechseln')
+      .replace(/^zuendkerzen(?: ersetzen| wechseln)?$/, 'zuendkerzenwechsel')
+      .replace(/^kuehl(?:fluessigkeit|mittel)(?:wechsel| wechseln| ersetzen)$/, 'kuehlfluessigkeitswechsel')
+      .replace(/^haldex ?oel(?: wechseln| ersetzen)?$/, 'haldex oel ersetzen')
+      .replace(/^differenzial ?oel (?:wechseln|ersetzen)$/, 'differenzialoelwechsel')
+      .replace(/^(?:schiebedach|panoramadach) warten$/, 'schiebe panoramadach warten')
+      .replace(/^(?:radsatz|radsatz wechseln|raederwechsel|raeder wechseln)$/, 'radsatz wechsel')
+      .replace(/^(reifen (?:vorne|hinten) (?:links|rechts))(?: ersetzen| wechseln)?$/, '$1 erneuern')
+      .replace(/^bremsscheiben(?: und belaege)? (vorne|hinten)(?: ersetzen| erneuern| wechseln)?$/, 'bremsscheiben und belaege $1 ersetzen')
+      .replace(/^(scheibenwischer (?:links|rechts)|heckwischer|motorhaubendaempfer) (?:ersetzen|erneuern|wechseln)$/, '$1')
+      .replace(/^windschutzscheibe smart repair$/, 'smart repair windschutzscheibe')
+      .replace(/^ozon$/, 'ozonbehandlung')
+      .replace(/^batterie (?:nach)?laden(?: und (?:erneut )?pruefen)?$/, 'batterie laden und pruefen');
   }
 
   function autoMatchItems(items) {
@@ -1525,167 +1534,77 @@
 
     var meta = state.meta || FALLBACK_META;
     state.unmatched = [];
+    var workItems = meta.workItems.filter(function (item) { return item.row !== 10 && item.row !== 13; });
+    var dItems = meta.dItems.filter(function (item) { return item.row !== 13; });
+    var actions = new Set((meta.actions || FALLBACK_META.actions).map(function (action) { return action.nr; }));
 
-    var rules = [
-      { kind: 'd', tokens: ['batterie', 'laden'], all: ['batterie', 'laden'] },
-      { kind: 'd', tokens: ['batterie', 'ersetzen'], all: ['batterie', 'ersetzen'], blockIf: ['laden'] },
-      { kind: 'd', tokens: ['bremsscheiben', 'vorne'], all: ['bremsscheiben', 'vorne'] },
-      { kind: 'd', tokens: ['bremsscheiben', 'hinten'], all: ['bremsscheiben', 'hinten'] },
-      { kind: 'd', tokens: ['reifen', 'vorne', 'rechts'], all: ['reifen', 'vorne', 'rechts'] },
-      { kind: 'd', tokens: ['reifen', 'vorne', 'links'], all: ['reifen', 'vorne', 'links'] },
-      { kind: 'd', tokens: ['reifen', 'hinten', 'rechts'], all: ['reifen', 'hinten', 'rechts'] },
-      { kind: 'd', tokens: ['reifen', 'hinten', 'links'], all: ['reifen', 'hinten', 'links'] },
-      { kind: 'd', tokens: ['radsatz'], words: ['radsatz', 'raederwechsel'] },
-      { kind: 'd', tokens: ['scheibenwischer', 'links'], all: ['scheibenwischer', 'links'] },
-      { kind: 'd', tokens: ['scheibenwischer', 'rechts'], all: ['scheibenwischer', 'rechts'] },
-      { kind: 'd', tokens: ['heckwischer'], words: ['heckwischer'] },
-      { kind: 'd', tokens: ['windschutzscheibe', 'smart'], all: ['smart', 'windschutzscheibe'] },
-      { kind: 'd', tokens: ['windschutzscheibe', 'ersetzen'], all: ['windschutzscheibe', 'ersetzen'], blockIf: ['smart'] },
-      { kind: 'd', tokens: ['antenne', 'ersetzen'], all: ['antenne', 'ersetzen'] },
-      { kind: 'd', tokens: ['ozon'], words: ['ozon', 'ozonbehandlung'] },
-      { kind: 'd', tokens: ['fehlerspeicher'], words: ['fehlerspeicher'] },
-      { kind: 'd', tokens: ['oelverlust'], words: ['oelverlust'] },
-      { kind: 'd', tokens: ['marderschutz'], words: ['marderschutz'] },
-      { kind: 'd', tokens: ['motorhaubendaempfer'], words: ['motorhaubendaempfer', 'moterhaubendaempfer'] },
-      { kind: 'work', tokens: ['inspektion'], words: ['inspektion'] },
-      { kind: 'work', tokens: ['motoroelwechsel'], words: ['motoroelwechsel', 'oelwechsel', 'motorolwechsel'] },
-      { kind: 'work', tokens: ['bremsfluessigkeit'], words: ['bremsfluessigkeit'] },
-      { kind: 'work', tokens: ['innenraum'], words: ['innenraumfilter', 'innenraum filter', 'pollenfilter'] },
-      { kind: 'work', tokens: ['luftfilter', 'motor'], words: ['luftfilter'], blockIf: ['hochvolt'] },
-      { kind: 'work', tokens: ['luftfilter', 'hochvolt'], all: ['luftfilter', 'hochvolt'] },
-      { kind: 'work', tokens: ['kraftstofffilter'], words: ['kraftstofffilter'] },
-      { kind: 'work', tokens: ['zuendkerzen'], words: ['zuendkerzen', 'zuendkerzenwechsel'] },
-      { kind: 'work', tokens: ['kuehlfluessigkeit'], words: ['kuehlfluessigkeit', 'kuehlfluessigkeitswechsel', 'kuehlmittel'] },
-      { kind: 'work', tokens: ['getriebeoel'], words: ['getriebeoel'] },
-      { kind: 'work', tokens: ['haldex'], words: ['haldex'] },
-      { kind: 'work', tokens: ['differenzialoelwechsel'], words: ['differenzialoelwechsel', 'differnzialoelwechsel'] },
-      { kind: 'work', tokens: ['keilriemen'], words: ['keilriemen'] },
-      { kind: 'work', tokens: ['zahnriemen'], words: ['zahnriemen'] },
-      { kind: 'work', tokens: ['schluesselbatterie'], words: ['schluesselbatterie'] },
-      { kind: 'work', tokens: ['panoramadach'], words: ['schiebedach', 'panoramadach'] }
-    ];
+    var fields = new Map();
+    function indexField(item, column) {
+      var key = sheetWorkKey(item.label);
+      fields.set(key, fields.has(key) ? null : column + item.row);
+    }
+    workItems.forEach(function (item) { indexField(item, 'B'); });
+    dItems.forEach(function (item) { indexField(item, 'E'); });
 
     items.forEach(function (entry) {
       if (/^(wartung|maintenance)$/i.test(entry.service)) return traceResult(entry, 'Wartung / Ölangaben');
-      var targets = [];
-      var coreText = [entry.component, entry.service, entry.damage].filter(Boolean).join(' ');
-      var commText = String(entry.comment || '');
-      var expCore = expandText(coreText);
-      var expAll = expandText((coreText + ' ' + commText).trim());
-      var hit = false;
+      var coreText = [entry.component, entry.service].filter(Boolean).join(' ');
+      var key = sheetWorkKey(coreText);
+      var target;
 
-      if (entry.service === 'Andere' && !entry.component && entry.workNote) {
+      if (entry.service === 'Andere' && entry.workNote) {
         var task = normTxt(entry.workNote);
-        if (teamTasks.has(task)) {
-          var target = teamTasks.get(task);
-          var work = target.startsWith('B');
-          var row = Number(target.slice(1));
-          if (!target || (!work && row === 13) || !(work ? meta.workItems : meta.dItems).some(function (item) { return item.row === row; })) {
+        key = sheetWorkKey(entry.workNote);
+        if (!entry.component && teamTasks.has(task)) {
+          target = teamTasks.get(task);
+          if (!target || !(target.startsWith('B') ? workItems : dItems).some(function (item) { return item.row === Number(target.slice(1)); })) {
             state.unmatched.push('Team-Regel für „Andere“ prüfen: ' + entry.workNote);
             return traceResult(entry, 'Prüfen: ungültige oder widersprüchliche Team-Regel');
           }
-          (work ? state.workSel : state.dSel)[row] = true;
-          (work ? state.autoWork : state.autoD)[row] = true;
-          return traceResult(entry, target + ' (Team-Regel)');
         }
         if (/^(?:(?:please )?(?:change|replace) (?:the )?(?:key ?fob battery|battery (?:from|in|of|for) (?:the )?key ?fob)|(?:bitte )?schluesselbatterie (?:wechseln|ersetzen|erneuern))$/.test(task)) {
-          expCore = 'schluesselbatterie ersetzen';
+          key = 'schluesselbatterie ersetzen';
         } else if (/^(?:(?:please )?remove (?:the )?rat ?trap|(?:bitte )?marderschutz entfernen)$/.test(task)) {
-          expCore = 'marderschutz entfernen';
+          key = 'marderschutz entfernen';
         }
+      }
+
+      if (normTxt(entry.component) === 'batterie' && /^(?:Andere|Reparieren)$/i.test(entry.service)) {
+        var instruction = normTxt(workText(entry));
+        if (/^(?:(?:please )?(?:re)?charge (?:the )?battery|(?:batterie )?(?:nach)?laden(?: und (?:erneut )?pruefen)?)$/.test(instruction)) {
+          key = 'batterie laden und pruefen';
+        } else if (/^(?:batterie )?(?:ersetzen|erneuern)$/.test(instruction)) {
+          key = 'batterie ersetzen';
+        }
+      }
+      if (isRepair(entry.service) && normTxt(entry.damage) === 'oelverlust') key = 'oelverlust';
+      var field = target || fields.get(key) || fields.get(sheetWorkKey(entry.service));
+      if (field) {
+        var work = field.startsWith('B');
+        var row = Number(field.slice(1));
+        (work ? state.workSel : state.dSel)[row] = true;
+        (work ? state.autoWork : state.autoD)[row] = true;
+        return traceResult(entry, field + (target ? ' (Team-Regel)' : ''));
       }
 
       var bodyComment = entry.cardComment || entry.serviceComment || (!entry.spare && entry.comment);
-      var bodyActs = detectBodyActionNrs(entry.service || entry.title, entry.damage, bodyComment);
-      if (bodyActs.length) {
+      var bodyService = entry.service || entry.title;
+      if (entry.component && entry.service === 'Andere'
+          && /^(?:spaltmass einstellen|delle druecken|beilackieren|ganzes bauteil lackieren|reparieren|instandsetzen)$/.test(normTxt(entry.workNote))) {
+        bodyService = entry.workNote;
+      }
+      var bodyActs = key === 'smart repair windschutzscheibe' ? [] : detectBodyActionNrs(bodyService, entry.damage, bodyComment);
+      if (!bodyActs.length && entry.component && /^(ersetzen|replace)$/i.test(entry.service)) bodyActs.push(5);
+      if (bodyActs.length && bodyActs.every(function (nr) { return actions.has(nr); })) {
         var matchedPart = findExactSheetPart(entry.component, coreText);
         if (matchedPart) {
           addOrMergeAutoBodyWork(matchedPart, bodyActs);
-          targets.push('Karosserie ' + matchedPart.side + ':' + matchedPart.row + ' Aktionen ' + bodyActs.join(','));
-          hit = true;
+          return traceResult(entry, 'Karosserie ' + matchedPart.side + ':' + matchedPart.row + ' Aktionen ' + bodyActs.join(','));
         }
       }
 
-      if (!hit && collapseDoubleConsonants(entry.component) === 'batterie') {
-        var instruction = normTxt(workText(entry));
-        if (hasWord(expAll, 'laden') || (/^(?:Andere|Reparieren)$/i.test(entry.service)
-            && /^(?:(?:please )?(?:re)?charge (?:the )?battery|(?:batterie )?nachladen(?: und (?:erneut )?pruefen)?)$/.test(instruction))) {
-          state.dSel[2] = true;
-          state.autoD[2] = true;
-          targets.push('E2');
-          hit = true;
-        } else if (hasWord(expAll, 'ersetzen') || hasWord(expAll, 'erneuern')) {
-          state.dSel[3] = true;
-          state.autoD[3] = true;
-          targets.push('E3');
-          hit = true;
-        }
-      }
-
-      if (!hit) {
-        meta.workItems.forEach(function (wIt) {
-          if (wIt.row === 10) return;
-          if (hasPhrase(expCore, wIt.label)) {
-            state.workSel[wIt.row] = true;
-            state.autoWork[wIt.row] = true;
-            targets.push('B' + wIt.row);
-            hit = true;
-          }
-        });
-
-        meta.dItems.forEach(function (dIt) {
-          if (dIt.row === 13) return;
-          if (hasPhrase(expCore, dIt.label)) {
-            if (dIt.row === 3 && hasWord(expAll, 'laden')) return;
-            state.dSel[dIt.row] = true;
-            state.autoD[dIt.row] = true;
-            targets.push('E' + dIt.row);
-            hit = true;
-          }
-        });
-      }
-
-      if (!hit) {
-        var checkTarget = expCore;
-        rules.forEach(function (rule) {
-          if (rule.blockIf) {
-            for (var b = 0; b < rule.blockIf.length; b++) {
-              if (hasWord(expAll, rule.blockIf[b])) return;
-            }
-          }
-          var rHit = false;
-          if (rule.all && hasAllWords(checkTarget, rule.all)) rHit = true;
-          if (!rHit && rule.words) {
-            for (var w = 0; w < rule.words.length; w++) {
-              if (hasPhrase(checkTarget, rule.words[w]) || hasWord(checkTarget, rule.words[w])) { rHit = true; break; }
-            }
-          }
-          if (!rHit) return;
-          var list = rule.kind === 'work' ? meta.workItems : meta.dItems;
-          var found = findItemByTokens(list, rule.tokens);
-          if (found) {
-            targets.push((rule.kind === 'work' ? 'B' : 'E') + found.row);
-            if (rule.kind === 'work') {
-              state.workSel[found.row] = true;
-              state.autoWork[found.row] = true;
-            } else {
-              state.dSel[found.row] = true;
-              state.autoD[found.row] = true;
-            }
-            hit = true;
-          }
-        });
-      }
-
-      if (!hit && entry.component && /^(ersetzen|replace)$/i.test(entry.service)) {
-        var matchedRepPart = findExactSheetPart(entry.component, '');
-        if (matchedRepPart) {
-          addOrMergeAutoBodyWork(matchedRepPart, [5]);
-          targets.push('Karosserie ' + matchedRepPart.side + ':' + matchedRepPart.row + ' Aktion 5');
-          hit = true;
-        }
-      }
-      if (!hit && (entry.workNote || isRepair(entry.service) || /^(ersetzen|replace)$/i.test(entry.service)) && allowedPartner(entry.partner)) {
+      if (allowedPartner(entry.partner, entry.service) && commissionedPosition(entry)
+          && (!entry.valueState || entry.valueState === 'CONFIRMED') && (entry.status || entry.confirmed)) {
         var note = mechanicalNote(entry);
         if (note) {
           if (state.freeMech.some(function (line) { return normTxt(line) === normTxt(note); })) return traceResult(entry, 'Doppelter Freitext');
@@ -1696,15 +1615,14 @@
             return;
           }
           state.freeMech[slot] = note;
-          targets.push('D' + (24 + slot));
-          hit = true;
+          return traceResult(entry, 'D' + (24 + slot));
         }
       }
-      traceResult(entry, hit ? targets.join(', ') : 'Prüfen: kein Werkstattfeld');
-      if (!hit) state.unmatched.push('Keine Zuordnung: ' + entry.title + ' – bitte manuell prüfen.');
+      traceResult(entry, 'Prüfen: kein Werkstattfeld');
+      state.unmatched.push('Keine Zuordnung: ' + entry.title + ' – bitte manuell prüfen.');
     });
 
-    if (state.workSel[12]) {
+    if (state.workSel[12] && workItems.some(function (item) { return item.row === 14; })) {
       state.workSel[14] = true;
       state.autoWork[14] = true;
     }
