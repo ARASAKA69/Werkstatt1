@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.9
+// @version      1.7.10
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.9';
+  var VER = '1.7.10';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -790,6 +790,7 @@
     BRAKE_FLUID_CHANGE: 15,
     INTERIOR_FILTER_CHANGE: 16,
     ENGINE_AIR_FILTER_CHANGE: 17,
+    FUEL_FILTER_CHANGE: 19,
     SPARK_PLUG_CHANGE: 20,
     GEARBOX_OIL_CHANGE: 22,
     V_BELT_CHANGE: 26,
@@ -812,6 +813,7 @@
     ['REPLACE', 'Ersetzen'],
     ['REPAIR', 'Reparieren'],
     ['OTHER', 'Andere'],
+    ['WHEELS_SWITCH', 'Radsatz-Wechsel'],
     ['front-left-fender', 'Kotflügel vorne links'],
     ['front-right-fender', 'Kotflügel vorne rechts'],
     ['rear-left-fender', 'Kotflügel hinten links'],
@@ -857,7 +859,7 @@
   var teamTasks = new Map();
   var teamStatus = 'Noch nicht abgeglichen';
   var teamSync = null;
-  var teamLastSync = 0;
+  var teamSyncRef = '';
 
   function codeLike(value) {
     return /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)+$/.test(value || '');
@@ -900,35 +902,49 @@
     } catch (e) {}
   }
 
-  function syncTeamDictionary(force) {
-    if (teamSync) return teamSync;
+  function syncTeamDictionary() {
+    var refId = kvaCurrentRefurbishmentId();
+    if (teamSync) {
+      if (teamSyncRef === refId) return teamSync;
+      return teamSync.then(function () {
+        if (refId === kvaCurrentRefurbishmentId()) return syncTeamDictionary();
+      });
+    }
     var url = getWebAppUrl();
     if (!url) {
       teamStatus = 'Nur lokal – Web-App-URL fehlt';
       return Promise.resolve();
     }
-    if (!force && Date.now() - teamLastSync < 300000) return Promise.resolve();
-    var pending = Array.from(learnedLabelMap()).filter(function (pair) {
-      return dictionaryCode(pair[0]) && germanLabel(pair[1]) && sameSides(pair[0], pair[1]) && !teamLabels.has(pair[0]);
+    updateCodeCatalog([]);
+    var local = learnedLabelMap(true);
+    var terms = new Map(local);
+    teamLabels.forEach(function (label, code) {
+      if (observedCodes.has(code) || local.has(code)) terms.set(code, label);
     });
+    var pending = Array.from(terms).filter(function (pair) {
+      return dictionaryCode(pair[0]) && germanLabel(pair[1]) && sameSides(pair[0], pair[1]);
+    });
+    var catalog = Array.from(observedCodes, function (code) { return [code, CAROL_LABELS.get(code) || '']; });
+    teamSyncRef = refId;
     teamStatus = 'Abgleich läuft …';
     teamSync = new Promise(function (resolve) {
-      callBackend({ action: 'meta', carolDictionary: pending }, resolve, 12000);
+      callBackend({ action: 'meta', carolDictionary: pending, carolCatalog: catalog }, resolve, 12000);
     }).then(function (res) {
       if (url !== getWebAppUrl()) return;
       var data = res && res.carolDictionary;
       if (!res || !res.success || !applyTeamDictionary(data)) {
         var reasons = { header: 'Spaltenüberschriften prüfen', sheet: 'Tab Datenbank prüfen', busy: 'Backend belegt',
           limit: 'Zeilenlimit erreicht', access: 'Schreibzugriff auf Datenbank prüfen' };
-        teamStatus = 'Nur lokal – ' + (res && res.success ? 'Backend auf v1.7.9 aktualisieren' : reasons[res && res.reason] || 'Abgleich fehlgeschlagen');
+        teamStatus = 'Nur lokal – ' + (res && res.success ? 'Backend auf v1.7.10 aktualisieren' : reasons[res && res.reason] || 'Abgleich fehlgeschlagen');
         return;
       }
-      teamLastSync = Date.now();
-      teamStatus = teamLabels.size + ' Begriffe, ' + teamTasks.size + ' Regeln, ' + data.added + ' neu';
+      teamStatus = Number.isInteger(data.catalogSize) ? data.catalogSize + ' Codes im Sheet' : 'Katalog braucht Backend v1.7.10';
+      teamStatus += ', ' + teamLabels.size + ' Team-Begriffe, ' + teamTasks.size + ' Regeln, ' + data.added + ' neu';
+      if (data.updated) teamStatus += ', ' + data.updated + ' ergänzt';
       if (data.skipped) teamStatus += ', ' + data.skipped + ' übersprungen';
       try {
         GM_setValue(STORE_TEAM_KEY, JSON.stringify({ labels: Array.from(teamLabels), tasks: Array.from(teamTasks) }));
-        var local = learnedLabelMap();
+        var local = learnedLabelMap(true);
         var before = local.size;
         teamLabels.forEach(function (_, code) { local.delete(code); });
         if (before !== local.size) saveLearnedLabels();
@@ -939,9 +955,9 @@
     return teamSync;
   }
 
-  function learnedLabelMap() {
-    if (learnedLabels) return learnedLabels;
-    learnedLabels = new Map();
+  function learnedLabelMap(refresh) {
+    if (learnedLabels && !refresh) return learnedLabels;
+    if (!learnedLabels) learnedLabels = new Map();
     try {
       var stored = typeof GM_getValue === 'function' ? JSON.parse(GM_getValue(STORE_LABELS_KEY, '{}')) : {};
       Object.keys(stored || {}).slice(0, 1000).forEach(function (code) {
@@ -1048,6 +1064,7 @@
     var codes = new Set();
     function add(value) {
       if (typeof value === 'string' && diagnosticLabel(value) === value
+          && !/(?:^|[-_])(?:vin|stock|uuid|id|api[-_]?key)(?:[-_]|$)/i.test(value)
           && /^(?:[A-Z][A-Z0-9_]+|[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)+)$/.test(value)) codes.add(value);
     }
     stored.forEach(add);
@@ -1346,6 +1363,10 @@
     if (!allowedPartner(entry.partner)) return null;
     var text = shortNote(entry.cardComment || entry.serviceComment || entry.comment);
     if (!text) return null;
+    text = text.replace(/^EQA\s*:\s*/i, '');
+    if (/^HU-Mangel\s+["„].+["“]\s+Diagnose durchführen\.?$/i.test(text)) {
+      text = text.replace(/Diagnose durchführen\.?$/i, 'prüfen');
+    }
     var fields = Object.assign({}, entry, { service: 'Mechanikhinweis', comment: text });
     if (isDiagnosis(fields.type)) fields.type = '';
     if (isDiagnosis(fields.spareService)) fields.spareService = '';
@@ -1415,6 +1436,10 @@
         if (!entry.partner || /^ABE\b/i.test(task)) return traceResult(entry, 'Keine Arbeitsposition');
         entry.workNote = shortNote(task);
       }
+      if (entry.service === 'Andere' && normTxt(entry.component) === 'kuehlfluessigkeitsstand'
+          && /^(?:add coolant|kuehlmittel (?:auf|nach)fuellen)$/.test(normTxt(workText(entry)))) {
+        entry.workNote = 'Kühlmittel auffüllen';
+      }
       var core = expandText(label);
       var tire = entry.spare && /\breifen (vorne|hinten) (links|rechts) (erneuern|ersetzen)\b/.test(core);
       var maintenance = entry.spare && knownMaintenance(entry)
@@ -1471,7 +1496,8 @@
 
   function workText(entry) {
     var raw = joinComments(entry.workNote || entry.cardComment || entry.serviceComment || entry.comment);
-    return raw.split(/\s*·\s*|\s+\/\/|\s+[-–]\s+|\b(?:oe(?:m)?|lieferant|versand|bestellt|n4p\w*|art(?:ikel)?[. -]?nr|teilenummer|preis|kosten)\b|\b\d{5,}\b|\b\d+(?:[.,]\d+)?\s*(?:€|EUR\b)/i)[0]
+    raw = raw.split(/\bEQA\s*:\s*/i).pop();
+    return raw.split(/\s*·\s*|\s+\/\/|\s+[-–]\s+|\b(?:etn|oe(?:m)?|lieferant|versand|bestellt|n4p\w*|art(?:ikel)?[. -]?nr|teilenummer|preis|kosten)\b|\b\d{5,}\b|\b\d+(?:[.,]\d+)?\s*(?:€|EUR\b)/i)[0]
       .replace(/[,;:\s-]+$/, '').trim();
   }
 
@@ -1583,7 +1609,7 @@
       if (!hit && collapseDoubleConsonants(entry.component) === 'batterie') {
         var instruction = normTxt(workText(entry));
         if (hasWord(expAll, 'laden') || (/^(?:Andere|Reparieren)$/i.test(entry.service)
-            && /^(?:please )?(?:re)?charge (?:the )?battery$/.test(instruction))) {
+            && /^(?:(?:please )?(?:re)?charge (?:the )?battery|(?:batterie )?nachladen(?: und (?:erneut )?pruefen)?)$/.test(instruction))) {
           state.dSel[2] = true;
           state.autoD[2] = true;
           targets.push('E2');
@@ -1720,7 +1746,7 @@
       var results = await Promise.allSettled([
         kvaGqlOne('refurbishmentDetails', KVA_DETAILS_QUERY, { id: refId }, 'de-DE'),
         kvaGqlOne('entryCheckPostAuthorization', KVA_ENTRY_CHECK_QUERY, { refurbishmentId: refId }, 'de-DE'),
-        syncTeamDictionary(force)
+        syncTeamDictionary()
       ]);
       if (state.scanId !== scanId || kvaCurrentRefurbishmentId() !== refId) return;
       var details = results[0].value && results[0].value.refurbishmentDetails;
@@ -1750,8 +1776,8 @@
         return !row.spare || !details.spareParts || (knownMaintenance(row) && /^(bestellt|angeliefert|ordered|delivered)$/i.test(row.spareStatus));
       });
       var previousCount = learnedLabelMap().size;
+      var previousCodes = observedCodes;
       var merged = mergeVisiblePositions(api, visible, state.warnings);
-      if (learnedLabelMap().size > previousCount) syncTeamDictionary(true);
       var parsed = selectCarolPositions(merged, state.warnings);
       if (parsed.missingPartner) state.warnings.push('Bei fehlenden Positionen den betreffenden Partner in Carol öffnen und „Neu einlesen“ wählen.');
       state.stockId = stock || page.stockId || '';
@@ -1777,6 +1803,9 @@
         finishDiagnostic(diagnostic, api, visible);
       } catch (err) {
         diagnostic.status += ' – Diagnose unvollständig';
+      }
+      if (learnedLabelMap().size > previousCount || Array.from(observedCodes).some(function (code) { return !previousCodes.has(code); })) {
+        await syncTeamDictionary();
       }
     } catch (err) {
       diagnostic.status = 'fehlgeschlagen';
@@ -2507,7 +2536,7 @@
     dialog.querySelector('#kva-debug-sync').addEventListener('click', async function () {
       this.disabled = true;
       status.textContent = 'Abgleich läuft …';
-      await syncTeamDictionary(true);
+      await syncTeamDictionary();
       this.disabled = false;
       text.value = diagnosticText();
       status.textContent = teamStatus + '. Auftrag ggf. neu einlesen.';
@@ -2882,7 +2911,7 @@
       setStored(STORE_URL_KEY, v);
       state.showSettings = false;
       fetchBackendMeta();
-      syncTeamDictionary(true);
+      syncTeamDictionary();
       renderHud();
       setHudStatus('ok', 'Web-App URL gespeichert.');
     });
@@ -3038,6 +3067,14 @@
     } catch (e) {}
   }
 
+  function handleVehicleChange() {
+    var refId = kvaCurrentRefurbishmentId();
+    if (state.refId === refId || state.busy) return;
+    if (state.open) return scanAndPopulateFromCarol(false);
+    clearVehicle(refId);
+    if (refId) return syncTeamDictionary();
+  }
+
   function boot() {
     if (!document.body) {
       setTimeout(boot, 250);
@@ -3045,18 +3082,13 @@
     }
     ensureDom();
     loadTeamDictionary();
-    if (getWebAppUrl()) {
-      fetchBackendMeta();
-      syncTeamDictionary(true);
-    }
+    if (getWebAppUrl()) fetchBackendMeta();
+    handleVehicleChange();
+    if (!kvaCurrentRefurbishmentId()) syncTeamDictionary();
 
     setInterval(function () {
       ensureDom();
-      var refId = kvaCurrentRefurbishmentId();
-      if (state.refId !== refId && !state.busy) {
-        if (state.open) scanAndPopulateFromCarol(false);
-        else clearVehicle(refId);
-      }
+      handleVehicleChange();
       checkPendingAutoPartsSession();
     }, 500);
   }

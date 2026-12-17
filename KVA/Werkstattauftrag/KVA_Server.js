@@ -1,4 +1,4 @@
-var KVA_WA_VERSION = "1.7.9";
+var KVA_WA_VERSION = "1.7.10";
 var KVA_CAROL_DB_ID = "150-h_CCq6itCwKTirLPef3rG4mUsAfQbgEjrVasF3ZU";
 var KVA_CAROL_DB_HEADER = ["Typ", "Carol-Code / Anweisung", "Bezeichnung / Ziel", "Aktiv", "Erfasst am"];
 var KVA_WA_SHEET_ID = "1oVUT3aQh1mdm2PgZV04EN_PUHrp4T5SHCNwcNKNGQ8g";
@@ -233,7 +233,7 @@ function doPost(e) {
     if (action === "meta") {
       if (body.carolDictionary !== undefined) {
         if (!body.secret || body.secret !== KVA_BRIDGE_SECRET) return kvaJsonOut_({ success: false });
-        return kvaJsonOut_(kvaSyncCarolDictionary_(body.carolDictionary));
+        return kvaJsonOut_(kvaSyncCarolDictionary_(body.carolDictionary, body.carolCatalog));
       }
       return kvaJsonOut_(getInputMeta(!!body.force));
     }
@@ -270,11 +270,16 @@ function kvaCarolTerm_(text) {
     && !/\d{4}|\b(?:token|bearer|authorization|secret|password|https?|cookie|api[ -]?key|vin|stock|uuid|id)\b/i.test(text);
 }
 
+function kvaCarolCatalogCode_(code) {
+  return kvaCarolCode_(code) || (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,119}$/.test(code)
+    && !/\d{4}|(?:^|_)(?:TOKEN|BEARER|AUTHORIZATION|SECRET|PASSWORD|HTTPS?|COOKIE|API_?KEY|VIN|STOCK|UUID|ID)(?:_|$)/.test(code));
+}
+
 function kvaInitCarolDictionary_(sheet) {
   sheet.getRange(1, 1, 1, 5).setValues([KVA_CAROL_DB_HEADER])
     .setBackground("#155e54").setFontColor("#ffffff").setFontWeight("bold")
     .setNotes([[
-      "Automatisch: Bauteil oder Schaden. Für eigene Regeln: Anweisung.",
+      "Bauteil oder Schaden: gelernt. Katalog: beobachteter Code. Für eigene Regeln: Anweisung.",
       "Technischer Code oder manuell erfasste Standardanweisung für Andere ohne Bauteil. Keine Auftragsdaten.",
       "Deutscher Begriff oder bei Anweisung ein Werkstattfeld, z. B. E20 oder B21.",
       "Zum Sperren Haken entfernen. Bestehende Einträge werden beim Abgleich nicht überschrieben.",
@@ -285,15 +290,17 @@ function kvaInitCarolDictionary_(sheet) {
   if (!sheet.getFilter()) sheet.getRange(1, 1, sheet.getMaxRows(), 5).createFilter();
 }
 
-function kvaSyncCarolDictionary_(incoming) {
-  if (!Array.isArray(incoming) || incoming.length > 1000) return { success: false, reason: "format" };
+function kvaSyncCarolDictionary_(incoming, catalog) {
+  if (catalog === undefined) catalog = [];
+  if (!Array.isArray(catalog) || catalog.length > 3000) return { success: false, reason: "format" };
+  if (!Array.isArray(incoming) || incoming.length > 4000) return { success: false, reason: "format" };
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(3000)) return { success: false, reason: "busy" };
   try {
     var sheet = SpreadsheetApp.openById(KVA_CAROL_DB_ID).getSheetByName("Datenbank");
     if (!sheet || sheet.getSheetId() !== 0) return { success: false, reason: "sheet" };
     var last = sheet.getLastRow();
-    if (last > 3001) return { success: false, reason: "limit" };
+    if (last > 6001) return { success: false, reason: "limit" };
     if (last === 0) {
       kvaInitCarolDictionary_(sheet);
       last = 1;
@@ -307,9 +314,11 @@ function kvaSyncCarolDictionary_(incoming) {
     }
     var rows = last > 1 ? sheet.getRange(2, 1, last - 1, 4).getValues() : [];
     var labels = new Map();
+    var codes = new Set();
+    var emptyCatalog = new Map();
     var tasks = [];
     var skipped = 0;
-    rows.forEach(function (row) {
+    rows.forEach(function (row, index) {
       var type = String(row[0]).trim();
       var code = String(row[1]).trim();
       var label = String(row[2]).trim();
@@ -322,33 +331,64 @@ function kvaSyncCarolDictionary_(incoming) {
         } else skipped++;
         return;
       }
-      if (!kvaCarolCode_(code) || labels.has(code)) { skipped++; return; }
+      if (!kvaCarolCatalogCode_(code) || codes.has(code)) { skipped++; return; }
+      codes.add(code);
+      if (type === "Katalog") {
+        if (active && !label) emptyCatalog.set(code, index + 2);
+        if (kvaCarolCode_(code) && (!active || label)) {
+          labels.set(code, active && kvaCarolTerm_(label) ? label : "");
+        }
+        return;
+      }
+      if (!kvaCarolCode_(code)) { skipped++; return; }
       var valid = (type === "Bauteil" || type === "Schaden") && kvaCarolTerm_(label);
       if (active && !valid) skipped++;
       labels.set(code, active && valid ? label : "");
     });
     var added = [];
+    var updates = [];
     var now = new Date();
+    function addCode(type, code, label) {
+      if (codes.has(code)) {
+        if (!label || !emptyCatalog.has(code)) return;
+        updates.push([emptyCatalog.get(code), [type, code, label]]);
+        emptyCatalog.delete(code);
+      } else {
+        codes.add(code);
+        added.push([type, code, label, true, now]);
+      }
+      if (type !== "Katalog") labels.set(code, label);
+    }
     incoming.forEach(function (pair) {
       if (!Array.isArray(pair) || pair.length !== 2 || !kvaCarolCode_(pair[0]) || !kvaCarolTerm_(pair[1])) {
         skipped++;
         return;
       }
       var code = pair[0];
-      if (labels.has(code)) return;
-      labels.set(code, pair[1]);
-      added.push([code.indexOf("damage-type-") === 0 ? "Schaden" : "Bauteil", code, pair[1], true, now]);
+      addCode(code.indexOf("damage-type-") === 0 ? "Schaden" : "Bauteil", code, pair[1]);
+    });
+    catalog.forEach(function (pair) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !kvaCarolCatalogCode_(pair[0])
+          || (pair[1] !== "" && !kvaCarolTerm_(pair[1]) && pair[1] !== "Motorölwechsel inkl. Filterersatz")) {
+        skipped++;
+        return;
+      }
+      addCode("Katalog", pair[0], pair[1]);
+    });
+    if (labels.size + tasks.length > 3000 || last + added.length > 6001) return { success: false, reason: "limit" };
+    updates.forEach(function (change) {
+      sheet.getRange(change[0], 1, 1, 3).setValues([change[1]]);
     });
     if (added.length) {
       var end = last + added.length;
-      if (end > 3001) return { success: false, reason: "limit" };
       if (end > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), end - sheet.getMaxRows());
       sheet.getRange(last + 1, 4, added.length, 1).insertCheckboxes();
       sheet.getRange(last + 1, 5, added.length, 1).setNumberFormat("dd.MM.yyyy HH:mm");
       sheet.getRange(last + 1, 1, added.length, 5).setValues(added);
     }
     SpreadsheetApp.flush();
-    return { success: true, carolDictionary: { labels: Array.from(labels), tasks: tasks, added: added.length, skipped: skipped } };
+    return { success: true, carolDictionary: { labels: Array.from(labels), tasks: tasks, added: added.length,
+      catalogSize: codes.size, updated: updates.length, skipped: skipped } };
   } catch (err) {
     return { success: false, reason: "access" };
   } finally {
