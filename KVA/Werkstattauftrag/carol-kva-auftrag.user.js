@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.8.0
+// @version      1.8.1
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.8.0';
+  var VER = '1.8.1';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -3100,6 +3100,10 @@
     dr.classList.toggle('open', !!state.open);
     if (!state.open) return;
 
+    var prevBody = dr.querySelector ? dr.querySelector('.kva-body') : null;
+    var prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+    var prevChkScrolls = dr.querySelectorAll ? Array.prototype.map.call(dr.querySelectorAll('.kva-chks'), function (el) { return el.scrollTop; }) : [];
+
     var meta = state.meta || FALLBACK_META;
     var url = getWebAppUrl();
     var orderer = getOrderer();
@@ -3376,6 +3380,14 @@
       + '</div>'
       + '</div>';
 
+    var nextBody = dr.querySelector ? dr.querySelector('.kva-body') : null;
+    if (nextBody && prevScrollTop > 0) nextBody.scrollTop = prevScrollTop;
+    if (dr.querySelectorAll && prevChkScrolls.length) {
+      Array.prototype.forEach.call(dr.querySelectorAll('.kva-chks'), function (el, idx) {
+        if (prevChkScrolls[idx] > 0) el.scrollTop = prevChkScrolls[idx];
+      });
+    }
+
     bindHudEvents();
   }
 
@@ -3394,6 +3406,10 @@
       syncInputsFromDom();
       state.showSettings = !state.showSettings;
       renderHud();
+      if (state.showSettings) {
+        var b = document.querySelector && document.querySelector('#kva-drawer .kva-body');
+        if (b) b.scrollTop = 0;
+      }
     });
 
     var cfgSave = document.getElementById('kva-cfg-save');
