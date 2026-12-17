@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.4
+// @version      1.7.5
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.4';
+  var VER = '1.7.5';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -592,7 +592,7 @@
         if (lType === 'subservice') {
           while (idx + 1 < tokenLines.length) {
             var subTok = tokenLines[idx + 1];
-            if (getLabelType(subTok) || /^(beauftragt|commissioned|ordered|assigned|vom\s+system\s+erstellt|total\s+supporting|räder|dokumente)$/i.test(subTok) || /^\d+\s+service\s*\|/i.test(subTok)) {
+            if (getLabelType(subTok) || /^(beauftragt|commissioned|ordered|assigned|vom\s+system\s+erstellt|total\s+supporting|räder|dokumente)$/i.test(subTok) || /^\d+\s+service\s*\||[-–—]\s*Workshop Hemau$/i.test(subTok)) {
               break;
             }
             currentCard.children.push(subTok);
@@ -775,18 +775,36 @@
     ['REPLACE_FRONT_LEFT_TIRE', 'Reifen vorne links erneuern'],
     ['REPLACE_REAR_RIGHT_TIRE', 'Reifen hinten rechts erneuern'],
     ['REPLACE_REAR_LEFT_TIRE', 'Reifen hinten links erneuern'],
+    ['REPLACE_FRONT_BRAKE_AXLE_DISKS_AND_PADS', 'Bremsscheiben und -beläge vorne ersetzen'],
+    ['REPLACE_REAR_BRAKE_AXLE_DISKS_AND_PADS', 'Bremsscheiben und -beläge hinten ersetzen'],
+    ['FULL_PANEL_REPAINT', 'ganzes Bauteil lackieren'],
     ['SPOT_REPAIR_PARTIAL_REPAINT', 'Beilackieren'],
     ['PAINTLESS_DENT_REPAIR', 'Delle drücken'],
     ['left-mirror-housing', 'Außenspiegelgehäuse links'],
     ['right-mirror-housing', 'Außenspiegelgehäuse rechts'],
     ['SERVICE_WORK', 'Wartung'],
     ['REPLACE', 'Ersetzen'],
+    ['REPAIR', 'Reparieren'],
     ['OTHER', 'Andere'],
+    ['front-left-fender', 'Kotflügel vorne links'],
+    ['front-right-fender', 'Kotflügel vorne rechts'],
+    ['rear-left-fender', 'Kotflügel hinten links'],
+    ['rear-right-fender', 'Kotflügel hinten rechts'],
     ['rear-left-door', 'Tür hinten links'],
     ['rear-right-door', 'Tür hinten rechts'],
     ['front-left-door', 'Tür vorne links'],
     ['front-right-door', 'Tür vorne rechts'],
     ['damage-underbody-unterboden-steering-steeringAndTrackRods', 'Lenkung und Spurstangen'],
+    ['damage-underbody-unterboden-exhaust-frontSilencer', 'Schalldämpfer vorne'],
+    ['damage-underbody-unterboden-rearSilencer', 'Schalldämpfer hinten'],
+    ['damage-interior-interior-upholstery-headlining', 'Dachhimmel'],
+    ['damage-interior-interior-upholstery-steeringWheel', 'Lenkrad'],
+    ['damage-engine-aggregate-engine', 'Motor'],
+    ['damage-type-aggregate-oilLoss', 'Ölverlust'],
+    ['damage-type-auxilliaryEquipment-noPower', 'keine Leistung'],
+    ['damage-type-upholstery-damaged', 'Beschädigt'],
+    ['damage-type-upholstery-worn', 'Verschlissen'],
+    ['damage-type-exhaust-missingParts', 'Fehlteil'],
     ['damage-engine-auxilliaryEquipment-battery', 'Batterie']
   ]);
   var MAINTENANCE_LABELS = new Set();
@@ -836,6 +854,7 @@
   function diagnosticLabel(value) {
     var text = strVal(value).replace(/\s+/g, ' ');
     if (!text) return '';
+    if (text === CAROL_LABELS.get('ENGINE_OIL_INCLUDING_FILTER_CHANGE')) return text;
     if (!/^[a-zäöüß][a-zäöüß0-9 _()+/&-]{0,119}$/i.test(text)
         || /\d{4}|(?:^|[^a-z])(?:token|bearer|authorization|secret|password|https?|cookie|api_?key)(?:[^a-z]|$)/i.test(text)
         || /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/i.test(text)
@@ -1018,8 +1037,26 @@
     return [expandText(entry.service), expandText(entry.component), normTxt(entry.workNote)].join('|');
   }
 
+  function mergeDamageSpareParts(api) {
+    return api.filter(function (part) {
+      if (part.spareGroup !== 'damageSpareParts' || part.entityType || !part.service || !part.component || !part.damage || excludedPosition(part)) return true;
+      var matches = api.filter(function (entry) {
+        return entry.entityType === 'DAMAGE' && entry.service === part.service
+          && entry.component === part.component && entry.damage === part.damage;
+      });
+      if (matches.length !== 1) return true;
+      var entry = matches[0];
+      if (!entry.confirmed || excludedPosition(entry) || !commissionedPosition(entry)) return true;
+      entry.comment = joinComments(entry.comment, part.comment);
+      entry.spareStatus = entry.spareStatus || part.spareStatus;
+      if (entry.trace) entry.trace.quelle += ' + Ersatzteil zum Schaden';
+      traceResult(part, 'Mit bestätigtem Schaden zusammengeführt');
+      return false;
+    });
+  }
+
   function mergeVisiblePositions(api, visible) {
-    var merged = api.slice();
+    var merged = mergeDamageSpareParts(api);
     var cards = visible.filter(function (row) { return !row.spare; });
     var parts = visible.filter(function (row) { return row.spare; });
     cards.concat(parts).forEach(function (row) {
@@ -1035,7 +1072,7 @@
       }
       if (matches.length !== 1) {
         if (!row.spare && row.partner && matches.every(function (item) {
-          return !item.partner && !excludedPosition(item);
+          return !item.partner && !excludedPosition(item) && (!isRepair(item.service) || commissionedPosition(item));
         })) {
           matches.forEach(function (item) {
             item.coveredByCard = true;
@@ -1057,6 +1094,7 @@
       if (entry.trace) entry.trace.quelle += ' + ' + row.trace.quelle;
       entry.partner = entry.partner || row.partner;
       entry.status = entry.status || row.status;
+      if (!entry.damage && row.damage) entry.damage = row.damage;
       if (row.cardComment) entry.cardComment = row.cardComment;
       if (row.children) entry.children = row.children;
       entry.spare = entry.spare || row.spare;
@@ -1127,6 +1165,12 @@
       || /\b(declined|rejected|cancelled|canceled|storniert|abgelehnt|nicht beauftragt|not commissioned|not assigned)\b/.test(normTxt([entry.status, entry.spareStatus].join(' ')));
   }
 
+  function commissionedPosition(entry) {
+    if (isRepair(entry.service) && entry.valueState && entry.valueState !== 'CONFIRMED') return false;
+    if (entry.status) return /^(?:service )?(beauftragt|commissioned|assigned|ordered|authorized|approved|confirmed)$/.test(normTxt(entry.status));
+    return entry.confirmed || (entry.spare && !isRepair(entry.service));
+  }
+
   function selectCarolPositions(entries, warnings) {
     var selected = [];
     var liters = new Set();
@@ -1148,9 +1192,7 @@
       var maintenance = entry.spare && knownMaintenance(entry)
         && (entry.confirmed || /^(bestellt|angeliefert|(?:spare parts? )?(?:ordered|delivered))$/.test(normTxt(entry.spareStatus)));
       if (entry.partner && !allowedPartner(entry.partner)) return traceResult(entry, 'Partner ausgeschlossen');
-      var commissioned = entry.status
-        ? /^(?:service )?(beauftragt|commissioned|assigned|ordered|authorized|approved|confirmed)$/.test(normTxt(entry.status))
-        : entry.confirmed || entry.spare;
+      var commissioned = commissionedPosition(entry);
       var oilInfo = /^(wartung|maintenance)$/.test(core) && (
         /\b(motoroel\w*|motorenoel|engine oil|viskositaet)\b/.test(normTxt(entry.comment))
         || /\b\d{1,2}\s*w\s*[-–]?\s*\d{2}\b/i.test(entry.comment)
@@ -1160,7 +1202,8 @@
       if (!commissioned || (!entry.partner && !tire && !maintenance)) {
         if (!entry.partner) missingPartner = true;
         traceResult(entry, 'Prüfen: ' + (!commissioned ? 'Status offen' : 'Partner fehlt'));
-        reviews.add(label + (commissioned ? '' : ' (Status: ' + (entry.status || 'unbekannt') + ')'));
+        var pending = isRepair(entry.service) && entry.valueState && !entry.confirmed ? entry.valueState : entry.status;
+        reviews.add(label + (commissioned ? '' : ' (Status: ' + (pending || 'unbekannt') + ')'));
         return;
       }
       entry.title = label;
@@ -1189,7 +1232,16 @@
     return { items: selected, liters: amounts.length === 1 ? amounts[0] : '', missingPartner: missingPartner };
   }
 
+  function isRepair(service) {
+    return /^(reparieren|repair|instandsetzen)$/i.test(service);
+  }
+
   function mechanicalNote(entry) {
+    if (isRepair(entry.service)) {
+      var part = strVal(entry.component);
+      if (!/^[a-zäöüß][a-zäöüß0-9 /()-]{1,99}$/i.test(part) || /^damage-|^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(part)) return '';
+      return part + ' reparieren';
+    }
     var raw = joinComments(entry.workNote || entry.cardComment || entry.serviceComment || entry.comment);
     var note = raw.split(/\s*·\s*|\s+\/\/|\s+[-–]\s+|\b(?:lieferant|versand|bestellt|n4p\w*|art(?:ikel)?[. -]?nr|teilenummer|preis|kosten)\b|\b\d{5,}\b|\b\d+(?:[.,]\d+)?\s*(?:€|EUR\b)/i)[0]
       .replace(/[,;:\s-]+$/, '').trim();
@@ -1346,7 +1398,7 @@
           hit = true;
         }
       }
-      if (!hit && (entry.workNote || /^(ersetzen|replace)$/i.test(entry.service)) && allowedPartner(entry.partner)) {
+      if (!hit && (entry.workNote || isRepair(entry.service) || /^(ersetzen|replace)$/i.test(entry.service)) && allowedPartner(entry.partner)) {
         var note = mechanicalNote(entry);
         if (note) {
           if (state.freeMech.some(function (line) { return normTxt(line) === normTxt(note); })) return traceResult(entry, 'Doppelter Freitext');
