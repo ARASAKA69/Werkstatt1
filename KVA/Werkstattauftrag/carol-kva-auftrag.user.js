@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.7.0
+// @version      1.7.1
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,7 @@
 (function () {
   'use strict';
 
-  var VER = '1.7.0';
+  var VER = '1.7.1';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
@@ -672,6 +672,59 @@
     }
   }`;
 
+  var CAROL_WORK_ROWS = {
+    ENGINE_OIL_INCLUDING_FILTER_CHANGE: 12,
+    BRAKE_FLUID_CHANGE: 15,
+    INTERIOR_FILTER_CHANGE: 16,
+    ENGINE_AIR_FILTER_CHANGE: 17,
+    SPARK_PLUG_CHANGE: 20,
+    V_BELT_CHANGE: 26,
+    COOLING_FLUID_CHANGE: 27,
+    CAM_BELT_CHANGE: 28
+  };
+  var CAROL_LABELS = new Map([
+    ['REPLACE_FRONT_RIGHT_TIRE', 'Reifen vorne rechts erneuern'],
+    ['REPLACE_FRONT_LEFT_TIRE', 'Reifen vorne links erneuern'],
+    ['REPLACE_REAR_RIGHT_TIRE', 'Reifen hinten rechts erneuern'],
+    ['REPLACE_REAR_LEFT_TIRE', 'Reifen hinten links erneuern'],
+    ['SPOT_REPAIR_PARTIAL_REPAINT', 'Beilackieren'],
+    ['SERVICE_WORK', 'Wartung'],
+    ['REPLACE', 'Ersetzen'],
+    ['OTHER', 'Andere'],
+    ['rear-left-door', 'Tür hinten links'],
+    ['rear-right-door', 'Tür hinten rechts'],
+    ['front-left-door', 'Tür vorne links'],
+    ['front-right-door', 'Tür vorne rechts'],
+    ['damage-underbody-unterboden-steering-steeringAndTrackRods', 'Lenkung und Spurstangen'],
+    ['damage-engine-auxilliaryEquipment-battery', 'Batterie']
+  ]);
+  var MAINTENANCE_LABELS = new Set();
+  Object.keys(CAROL_WORK_ROWS).forEach(function (code) {
+    var work = FALLBACK_META.workItems.find(function (item) { return item.row === CAROL_WORK_ROWS[code]; });
+    CAROL_LABELS.set(code, work.label);
+    MAINTENANCE_LABELS.add(expandText(work.label));
+  });
+
+  function carolLabel(value) {
+    var text = strVal(value);
+    return CAROL_LABELS.get(text) || text;
+  }
+
+  function normalizePosition(entry) {
+    var service = carolLabel(entry.service);
+    var spareService = carolLabel(entry.spareService);
+    if (service === 'Wartung' && spareService) service = spareService;
+    entry.service = service || spareService;
+    entry.spareService = spareService;
+    entry.component = carolLabel(entry.component);
+    entry.damage = carolLabel(entry.damage);
+    return entry;
+  }
+
+  function knownMaintenance(entry) {
+    return MAINTENANCE_LABELS.has(expandText(entry.service));
+  }
+
   function joinComments() {
     var values = Array.from(arguments).map(strVal).filter(function (v) {
       return v && !/^(-|–|keine kommentare verfügbar\.?|no comments available\.?)$/i.test(v);
@@ -743,7 +796,7 @@
         entry.spareStatus = p.sparePart.status;
       }
     });
-    return Array.from(positions.values());
+    return Array.from(positions.values(), normalizePosition);
   }
 
   function positionKey(entry) {
@@ -755,6 +808,7 @@
     var cards = visible.filter(function (row) { return !row.spare; });
     var parts = visible.filter(function (row) { return row.spare; });
     cards.concat(parts).forEach(function (row) {
+      normalizePosition(row);
       var key = positionKey(row);
       var matches = merged.filter(function (item) {
         return positionKey(item) === key || (row.spare && item.spareService && expandText(item.spareService) === expandText(row.service));
@@ -775,6 +829,19 @@
       entry.spareStatus = entry.spareStatus || row.spareStatus;
       entry.comment = joinComments(entry.comment, row.comment);
     });
+    var linkedPartners = new Map();
+    merged.forEach(function (entry) {
+      if (!entry.partnerId || !entry.partner || excludedPosition(entry)) return;
+      var previous = linkedPartners.get(entry.partnerId);
+      if (previous === null || (previous && normTxt(previous) !== normTxt(entry.partner))) {
+        linkedPartners.set(entry.partnerId, null);
+      } else {
+        linkedPartners.set(entry.partnerId, entry.partner);
+      }
+    });
+    merged.forEach(function (entry) {
+      if (!entry.partner && entry.partnerId) entry.partner = linkedPartners.get(entry.partnerId);
+    });
     return merged;
   }
 
@@ -790,7 +857,7 @@
     return entry.excluded || !text
       || /\.(pdf|jpg|jpeg|png|webp|gif|bmp|heic|docx?|xlsx?)\b/i.test(label)
       || /\b(imperfections?|diagnos\w*|hu|hauptuntersuchung|nachuntersuchung|main inspection|reinspection|re inspection|gtue|gtu|aussenreinigung|innenreinigung|fahrzeugreinigung|aufbereitung|fotos?|photos?|cleaning|marketing bilder|dokumente?|documents?|obd bericht|service nachweis|service buch|zulassungsbescheinigung)\b/.test(text)
-      || /\b(in anderer dienstleistung enthalten|included in another service)\b/.test(text)
+      || /\b(in anderer dienstleistung enthalten|included in another service|part of other service|post vehicle inspection|general check)\b/.test(text)
       || /\b(declined|rejected|cancelled|canceled|storniert|abgelehnt|nicht beauftragt|not commissioned|not assigned)\b/.test(normTxt([entry.status, entry.spareStatus].join(' ')));
   }
 
@@ -798,24 +865,31 @@
     var selected = [];
     var liters = new Set();
     var seen = new Map();
+    var reviews = new Set();
+    var missingPartner = false;
     entries.forEach(function (entry) {
       if (excludedPosition(entry)) return;
+      normalizePosition(entry);
       var label = [entry.component, entry.service].filter(Boolean).join(' ');
-      if (!label) return;
+      if (!label || (!entry.component && entry.service === 'Andere' && !entry.partner)) return;
       var core = expandText(label);
       var tire = entry.spare && /\breifen (vorne|hinten) (links|rechts) (erneuern|ersetzen)\b/.test(core);
+      var maintenance = entry.spare && knownMaintenance(entry)
+        && (entry.confirmed || /^(bestellt|angeliefert|(?:spare parts? )?(?:ordered|delivered))$/.test(normTxt(entry.spareStatus)));
       if (entry.partner && !allowedPartner(entry.partner)) return;
       var commissioned = entry.status
         ? /^(?:service )?(beauftragt|commissioned|assigned|ordered|authorized|approved|confirmed)$/.test(normTxt(entry.status))
         : entry.confirmed || entry.spare;
-      if (!commissioned || (!entry.partner && !tire)) {
-        warnings.push('Bitte prüfen: ' + label + (!entry.partner ? ' – Partner unbekannt' : ' – Status: ' + (entry.status || 'unbekannt')));
+      var oilInfo = /^(wartung|maintenance)$/.test(core) && /\b(motoroel\w*|motorenoel|engine oil|viskositaet)\b/.test(normTxt(entry.comment));
+      if (/^(wartung|maintenance)$/.test(core) && !oilInfo) return;
+      if (!commissioned || (!entry.partner && !tire && !maintenance)) {
+        if (!entry.partner) missingPartner = true;
+        reviews.add(label + (commissioned ? '' : ' (Status: ' + (entry.status || 'unbekannt') + ')'));
         return;
       }
       entry.title = label;
       entry.comment = joinComments(entry.comment);
-      if (/\b(motoroel\w*|motorenoel|oelwechsel|engine oil)\b/.test(core)
-          || (/^(wartung|maintenance)$/.test(core) && /\b(motoroel\w*|motorenoel|engine oil|viskositaet)\b/.test(normTxt(entry.comment)))) {
+      if (/\b(motoroel\w*|motorenoel|oelwechsel|engine oil)\b/.test(core) || oilInfo) {
         var re = /\b(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:liter|litres?|liters?|l)\b/gi;
         var match;
         while ((match = re.exec(entry.comment))) {
@@ -832,9 +906,10 @@
         selected.push(entry);
       }
     });
+    if (reviews.size) warnings.push((missingPartner ? 'Partner unbekannt oder Status offen' : 'Status offen') + ' – bitte prüfen: ' + Array.from(reviews).join(' · '));
     var amounts = Array.from(liters, function (n) { return n.toFixed(2).replace('.', ','); });
     if (amounts.length > 1) warnings.push('Unterschiedliche Motorölmengen: ' + amounts.join(' / ') + ' L. Füllmenge manuell eintragen.');
-    return { items: selected, liters: amounts.length === 1 ? amounts[0] : '' };
+    return { items: selected, liters: amounts.length === 1 ? amounts[0] : '', missingPartner: missingPartner };
   }
 
   function autoMatchItems(items) {
@@ -1032,10 +1107,17 @@
         page = { items: [] };
       }
       if (!check || !Array.isArray(check.items)) state.warnings.push('Nachautorisierung nicht verfügbar. Arbeiten ohne Ersatzteil bitte prüfen.');
-      if (results[2].status === 'rejected') state.warnings.push('Partnerliste nicht verfügbar. Zuordnung nur über sichtbare Partnerangaben.');
       var api = readCarolPositions(details, check, results[2].value || []);
-      var visible = page.items.filter(function (row) { return !row.spare || !details.spareParts; });
+      var visible = page.items.filter(function (row) {
+        return !row.spare || !details.spareParts || (knownMaintenance(row) && /^(bestellt|angeliefert|ordered|delivered)$/i.test(row.spareStatus));
+      });
       var parsed = selectCarolPositions(mergeVisiblePositions(api, visible), state.warnings);
+      if (parsed.missingPartner && results[2].status === 'rejected') {
+        var reason = String(results[2].reason && results[2].reason.message || '');
+        var field = reason.match(/(?:cannot query field|field)\s+['"]?(partner|name|mainWorkshop|id|userPartnerWorkshopConnections)\b/i);
+        var hint = field ? ' (API-Feld: ' + field[1] + ')' : '';
+        state.warnings.push('Partnerliste nicht verfügbar' + hint + '. Bei Bedarf Mechanik oder Lack in Carol öffnen und „Neu einlesen“ wählen.');
+      }
       state.stockId = stock || page.stockId || '';
       state.vin = vin || page.vin || '';
       state.modell = cleanModelString([vehicle.make, vehicle.model, vehicle.subModel].map(strVal).filter(Boolean).join(' ')) || page.modell || '';
