@@ -1,4 +1,6 @@
-var KVA_WA_VERSION = "1.6.0";
+var KVA_WA_VERSION = "1.7.9";
+var KVA_CAROL_DB_ID = "150-h_CCq6itCwKTirLPef3rG4mUsAfQbgEjrVasF3ZU";
+var KVA_CAROL_DB_HEADER = ["Typ", "Carol-Code / Anweisung", "Bezeichnung / Ziel", "Aktiv", "Erfasst am"];
 var KVA_WA_SHEET_ID = "1oVUT3aQh1mdm2PgZV04EN_PUHrp4T5SHCNwcNKNGQ8g";
 var KVA_WA_INPUT_TAB = "Input";
 var KVA_WA_REP_TAB = "Reparaturauftrag";
@@ -7,7 +9,7 @@ var KVA_WA_DRIVE_FOLDER_NAME = "AG - Werkstatt Aufträge";
 var KVA_NACHTRAG_SHEET_ID = "1NHhS7vSJB0S9NwqoCducgjw3pcIulCQlEO_JpLg-v4g";
 var KVA_NACHTRAG_TAB = "Tabellenblatt1";
 var KVA_BRIDGE_SECRET = "ARASAKA69";
-var KVA_META_CACHE_KEY = "kva_wa_input_meta_v3";
+var KVA_META_CACHE_KEY = "kva_wa_input_meta_v4";
 var KVA_META_CACHE_TTL = 1800;
 
 function kvaGetSpreadsheet_(optSs) {
@@ -229,6 +231,10 @@ function doPost(e) {
     }
     var action = String(body.action || "create").trim();
     if (action === "meta") {
+      if (body.carolDictionary !== undefined) {
+        if (!body.secret || body.secret !== KVA_BRIDGE_SECRET) return kvaJsonOut_({ success: false });
+        return kvaJsonOut_(kvaSyncCarolDictionary_(body.carolDictionary));
+      }
       return kvaJsonOut_(getInputMeta(!!body.force));
     }
     if (action === "reset") {
@@ -249,6 +255,111 @@ function doPost(e) {
 function kvaJsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+function kvaCarolCode_(code) {
+  return typeof code === "string" && code.length <= 120 && /^[a-z][a-zA-Z0-9]*(?:-[a-zA-Z0-9]+)+$/.test(code)
+    && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(code)
+    && !/\b(?=[a-z0-9]*\d)[a-z0-9]{17,}\b/i.test(code)
+    && !/\d{4}|(?:^|-)(?:token|bearer|authorization|secret|password|https?|cookie|apiKey|api-key|vin|stock|uuid|id)(?:-|$)/i.test(code);
+}
+
+function kvaCarolTerm_(text) {
+  return typeof text === "string" && /^[A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß0-9 ()\/+-]{1,79}$/.test(text)
+    && !/\b(?=[a-z0-9]*\d)[a-z0-9]{17,}\b/i.test(text)
+    && !/\d{4}|\b(?:token|bearer|authorization|secret|password|https?|cookie|api[ -]?key|vin|stock|uuid|id)\b/i.test(text);
+}
+
+function kvaInitCarolDictionary_(sheet) {
+  sheet.getRange(1, 1, 1, 5).setValues([KVA_CAROL_DB_HEADER])
+    .setBackground("#155e54").setFontColor("#ffffff").setFontWeight("bold")
+    .setNotes([[
+      "Automatisch: Bauteil oder Schaden. Für eigene Regeln: Anweisung.",
+      "Technischer Code oder manuell erfasste Standardanweisung für Andere ohne Bauteil. Keine Auftragsdaten.",
+      "Deutscher Begriff oder bei Anweisung ein Werkstattfeld, z. B. E20 oder B21.",
+      "Zum Sperren Haken entfernen. Bestehende Einträge werden beim Abgleich nicht überschrieben.",
+      "Zeitpunkt der ersten Übernahme"
+    ]]);
+  sheet.setFrozenRows(1);
+  [125, 405, 285, 90, 165].forEach(function (width, index) { sheet.setColumnWidth(index + 1, width); });
+  if (!sheet.getFilter()) sheet.getRange(1, 1, sheet.getMaxRows(), 5).createFilter();
+}
+
+function kvaSyncCarolDictionary_(incoming) {
+  if (!Array.isArray(incoming) || incoming.length > 1000) return { success: false, reason: "format" };
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return { success: false, reason: "busy" };
+  try {
+    var sheet = SpreadsheetApp.openById(KVA_CAROL_DB_ID).getSheetByName("Datenbank");
+    if (!sheet || sheet.getSheetId() !== 0) return { success: false, reason: "sheet" };
+    var last = sheet.getLastRow();
+    if (last > 3001) return { success: false, reason: "limit" };
+    if (last === 0) {
+      kvaInitCarolDictionary_(sheet);
+      last = 1;
+      incoming = [
+        ["front-bumper", "Stoßstange vorne"],
+        ["damage-interior-interior-upholstery-hatrack", "Hutablage"],
+        ["damage-type-upholstery-ruptured", "Bruch"]
+      ].concat(incoming);
+    } else if (sheet.getRange(1, 1, 1, 5).getValues()[0].join("|") !== KVA_CAROL_DB_HEADER.join("|")) {
+      return { success: false, reason: "header" };
+    }
+    var rows = last > 1 ? sheet.getRange(2, 1, last - 1, 4).getValues() : [];
+    var labels = new Map();
+    var tasks = [];
+    var skipped = 0;
+    rows.forEach(function (row) {
+      var type = String(row[0]).trim();
+      var code = String(row[1]).trim();
+      var label = String(row[2]).trim();
+      var active = row[3] === true || row[3] === "";
+      if (!code) return;
+      if (type === "Anweisung") {
+        if (!active) return;
+        if (kvaCarolTerm_(code) && /^(?:B(?:11|12|1[4-9]|2[0-8])|E(?:[2-9]|1[0-2]|1[4-9]|2[0-2]|3[89]|4[01]))$/.test(label)) {
+          tasks.push([code, label]);
+        } else skipped++;
+        return;
+      }
+      if (!kvaCarolCode_(code) || labels.has(code)) { skipped++; return; }
+      var valid = (type === "Bauteil" || type === "Schaden") && kvaCarolTerm_(label);
+      if (active && !valid) skipped++;
+      labels.set(code, active && valid ? label : "");
+    });
+    var added = [];
+    var now = new Date();
+    incoming.forEach(function (pair) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !kvaCarolCode_(pair[0]) || !kvaCarolTerm_(pair[1])) {
+        skipped++;
+        return;
+      }
+      var code = pair[0];
+      if (labels.has(code)) return;
+      labels.set(code, pair[1]);
+      added.push([code.indexOf("damage-type-") === 0 ? "Schaden" : "Bauteil", code, pair[1], true, now]);
+    });
+    if (added.length) {
+      var end = last + added.length;
+      if (end > 3001) return { success: false, reason: "limit" };
+      if (end > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), end - sheet.getMaxRows());
+      sheet.getRange(last + 1, 4, added.length, 1).insertCheckboxes();
+      sheet.getRange(last + 1, 5, added.length, 1).setNumberFormat("dd.MM.yyyy HH:mm");
+      sheet.getRange(last + 1, 1, added.length, 5).setValues(added);
+    }
+    SpreadsheetApp.flush();
+    return { success: true, carolDictionary: { labels: Array.from(labels), tasks: tasks, added: added.length, skipped: skipped } };
+  } catch (err) {
+    return { success: false, reason: "access" };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function setupCarolDatenbank_() {
+  var result = kvaSyncCarolDictionary_([]);
+  if (!result.success) throw new Error("Carol-Datenbank nicht eingerichtet: " + result.reason);
+  return result.carolDictionary.added;
 }
 
 function kvaNormalizeStockId_(v) {
