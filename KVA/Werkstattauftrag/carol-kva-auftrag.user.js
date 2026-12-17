@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol KVA Werkstattauftrag Automation
 // @namespace    arasaka-kva
-// @version      1.5.1
+// @version      1.7.0
 // @description  In-Carol KVA HUD: Vollautomatischer 1:1 Carol Abgleich
 // @match        *://carol.autohero.com/*
 // @grant        GM_xmlhttpRequest
@@ -16,13 +16,12 @@
 (function () {
   'use strict';
 
-  var VER = '1.5.1';
+  var VER = '1.7.0';
   if (window.__kvaCarolHudVer) return;
   window.__kvaCarolHudVer = VER;
 
   var DEFAULT_WEB_APP_URL = '';
   var BRIDGE_SECRET = 'ARASAKA69';
-  var MSG_MARKER = '__kvaBridgeGraphql';
   var STORE_URL_KEY = 'kva_wa_webapp_url_v1';
   var STORE_META_KEY = 'kva_wa_meta_cache_v3';
   var STORE_AUTO_PARTS_KEY = 'kva_wa_auto_parts_sid';
@@ -211,8 +210,12 @@
     autoOrderParts: true,
     runUebertrag: false,
     busy: false,
-    lastScannedSid: '',
-    graphqlCapture: {}
+    refId: '',
+    scanId: 0,
+    scanning: false,
+    loadedStock: '',
+    warnings: [],
+    unmatched: []
   };
 
   function getStored(key, defVal) {
@@ -252,45 +255,6 @@
     return null;
   }
 
-  function injectGraphqlHook() {
-    var hookSrc = '(function(){'
-      + 'if(window.__kvaGraphqlHooked)return;window.__kvaGraphqlHooked=true;'
-      + 'var of=window.fetch;'
-      + 'window.fetch=function(){var a=arguments;'
-      + 'var u=String(a[0]&&a[0].url?a[0].url:a[0]||"");'
-      + 'var p=of.apply(this,a);'
-      + 'if(u.indexOf("graphql")!==-1||u.indexOf("api")!==-1){p.then(function(r){'
-      + 'try{r.clone().json().then(function(d){'
-      + 'window.postMessage({' + MSG_MARKER + ':1,url:u,data:d},"*");'
-      + '}).catch(function(){});}catch(e){}return r;});}'
-      + 'return p;};'
-      + 'var ox=XMLHttpRequest.prototype.open;var os=XMLHttpRequest.prototype.send;'
-      + 'XMLHttpRequest.prototype.open=function(m,u){this.__kvaUrl=String(u||"");return ox.apply(this,arguments);};'
-      + 'XMLHttpRequest.prototype.send=function(){var x=this;'
-      + 'if(String(x.__kvaUrl).indexOf("graphql")!==-1||String(x.__kvaUrl).indexOf("api")!==-1){x.addEventListener("load",function(){'
-      + 'try{var d=JSON.parse(x.responseText);'
-      + 'window.postMessage({' + MSG_MARKER + ':1,url:x.__kvaUrl,data:d},"*");}catch(e){}});}'
-      + 'return os.apply(this,arguments);};'
-      + '})();';
-    try {
-      var s = document.createElement('script');
-      s.textContent = hookSrc;
-      (document.head || document.documentElement).appendChild(s);
-      s.remove();
-    } catch (e) {}
-    try {
-      if (typeof unsafeWindow !== 'undefined' && !unsafeWindow.__kvaGraphqlHooked && unsafeWindow.eval) {
-        unsafeWindow.eval(hookSrc);
-      }
-    } catch (e2) {}
-  }
-
-  window.addEventListener('message', function (ev) {
-    var d = ev && ev.data;
-    if (!d || !d[MSG_MARKER] || !d.data) return;
-    try { scanGraphqlNode(d.data, 0); } catch (e) {}
-  });
-
   function strVal(v) {
     if (typeof v === 'string') return v.trim();
     if (v && typeof v === 'object' && typeof v.name === 'string') return v.name.trim();
@@ -303,38 +267,6 @@
     s = s.replace(/\bVIN\s*:.*$/i, '').trim();
     s = s.replace(/\b[A-HJ-NPR-Z0-9]{17}\b.*$/i, '').trim();
     return s;
-  }
-
-  function scanGraphqlNode(node, depth) {
-    if (!node || typeof node !== 'object' || depth > 14) return;
-    if (Array.isArray(node)) {
-      for (var i = 0; i < node.length; i++) scanGraphqlNode(node[i], depth + 1);
-      return;
-    }
-    if (typeof node.vin === 'string' && /^[A-HJ-NPR-Z0-9]{11,17}$/i.test(node.vin.trim())) {
-      var vin = node.vin.trim().toUpperCase();
-      var sid = '';
-      var cands = ['stockNumber', 'stockId', 'stock_number', 'adId'];
-      for (var c = 0; c < cands.length; c++) {
-        if (typeof node[cands[c]] === 'string' && /^[A-Z]{2}\d{4,}$/i.test(node[cands[c]].trim())) {
-          sid = node[cands[c]].trim().toUpperCase();
-          break;
-        }
-      }
-      var make = strVal(node.make) || strVal(node.brand) || strVal(node.manufacturer);
-      var model = strVal(node.model) || strVal(node.modelName);
-      var sub = strVal(node.subModel) || strVal(node.variant) || strVal(node.trim);
-      var full = cleanModelString(strVal(node.fullName) || strVal(node.title) || [make, model, sub].filter(Boolean).join(' '));
-      if (sid || vin) {
-        state.graphqlCapture = {
-          stockId: sid || state.graphqlCapture.stockId || '',
-          vin: vin,
-          modell: full || state.graphqlCapture.modell || ''
-        };
-      }
-    }
-    var keys = Object.keys(node);
-    for (var k = 0; k < keys.length; k++) scanGraphqlNode(node[keys[k]], depth + 1);
   }
 
   function esc(s) {
@@ -376,10 +308,6 @@
     return (' ' + collapseDoubleConsonants(hay) + ' ').indexOf(' ' + collapseDoubleConsonants(phrase) + ' ') !== -1;
   }
 
-  function isRefurbDetailPage() {
-    return /\/refurbishment\/[0-9a-f-]{8,}/i.test(location.pathname);
-  }
-
   function getPageTextWithoutDrawer() {
     if (!document.body) return '';
     var dr = document.getElementById('kva-drawer');
@@ -392,21 +320,6 @@
     if (dr) dr.style.display = prevDr;
     if (fab) fab.style.display = prevFab;
     return txt;
-  }
-
-  function expandCollapsedCarolServices() {
-    var dr = document.getElementById('kva-drawer');
-    var btns = Array.from(document.querySelectorAll('button, a, span, div'));
-    for (var i = 0; i < btns.length; i++) {
-      var el = btns[i];
-      if (dr && dr.contains(el)) continue;
-      if (el.children && el.children.length > 2) continue;
-      var t = String(el.textContent || '').trim();
-      if (/^(zeige\s+alle\s+services|show\s+all\s+services)$/i.test(t) && !el.__kvaExpanded) {
-        el.__kvaExpanded = true;
-        try { el.click(); } catch (e) {}
-      }
-    }
   }
 
   function normalizeGermanDate(raw) {
@@ -454,7 +367,6 @@
       huStatus: 'unknown',
       huDueDate: '',
       huDoneDate: '',
-      detectedLiters: '',
       items: []
     };
 
@@ -498,94 +410,17 @@
       || bodyText.match(/Main\s+inspection\s*\(HU\)\s*performed\s*on[\s\n:]*([^\n\r]+)/i);
     if (mHuDone) out.huDoneDate = normalizeGermanDate(mHuDone[1].trim());
 
-    if (state.graphqlCapture.vin && (!out.vin || out.vin === state.graphqlCapture.vin)) {
-      if (!out.vin) out.vin = state.graphqlCapture.vin;
-      if (!out.stockId && state.graphqlCapture.stockId) out.stockId = state.graphqlCapture.stockId;
-      if (!out.modell && state.graphqlCapture.modell) out.modell = cleanModelString(state.graphqlCapture.modell);
-    }
-
     if (/HU\s+nicht\s+bestanden|HU\s+failed|Nachuntersuchung\s+erforderlich/i.test(bodyText)) {
       out.huStatus = 'failed';
     } else if (/HU\s+bestanden|HU\s+passed|HU\s+Bericht\s+Verfügbar[\s\n:]*Ja/i.test(bodyText)) {
       out.huStatus = 'passed';
     }
 
-    var seenItems = {};
-    function isDocumentOrFilename(str) {
-      var s = String(str || '').trim();
-      if (!s) return true;
-      if (/\.(pdf|jpg|jpeg|png|webp|gif|bmp|heic|doc|docx|xls|xlsx)\b/i.test(s)) return true;
-      if (/^(image|obd-bericht|hu\s*bericht|service\s*nachweis|service\s*buch|zulassungsbescheinigung|n4parts|marketing-bilder|dokument)$/i.test(s)) return true;
-      if (/^(v|vr|vl|h|hr|hl|cock|cockpit|headrest|navigation|rear\s*brake|oil\s*cap|break\s*fluid|brake\s*fluid|u)$/i.test(s)) return true;
-      return false;
-    }
-
-    function extractOilLitersFromText(txt) {
-      var s = String(txt || '');
-      if (!/motoröl|motoroel|ölwechsel|oelwechsel|viskosität|sae\s+\d+w/i.test(s)) return '';
-      var m = s.match(/\b(\d{1,2}[.,]\d{1,2}|\d{1,2})\s*(?:liter|l\b)/i);
-      if (!m) return '';
-      var val = m[1].replace('.', ',').replace(/,(\d)0$/, ',$1').replace(/,00$/, '');
-      return val;
-    }
-
     function addStructuredItem(entry) {
-      var comp = String(entry.component || '').replace(/\s+/g, ' ').trim();
-      var srv = String(entry.service || '').replace(/\s+/g, ' ').trim();
-      var dmg = String(entry.damage || '').replace(/\s+/g, ' ').trim();
-      var comm = String(entry.comment || '').replace(/\s+/g, ' ').trim();
-      if (comm === '-' || comm === '–' || /^keine\s+kommentare\s+verfügbar\.?$/i.test(comm) || /^no\s+comments\s+available\.?$/i.test(comm)) {
-        comm = '';
-      }
-      if (dmg === '-' || dmg === '–') dmg = '';
-
-      var litVal = extractOilLitersFromText(comm);
-      if (litVal && !out.detectedLiters) {
-        out.detectedLiters = litVal;
-      }
-
-      if (isDocumentOrFilename(comp) && isDocumentOrFilename(srv)) return;
-      if (/\.(pdf|jpg|jpeg|png)\b/i.test(comp) || /\.(pdf|jpg|jpeg|png)\b/i.test(srv)) return;
-
-      if (/^(außenreinigung|aussenreinigung|innenreinigung|fotos|foto|fahrzeugreinigung|aufbereitung|marketing\s*bilder)/i.test(srv)) {
-        return;
-      }
-
-      var includedInOther = false;
-      if (/^in\s+anderer\s+dienstleistung\s+enthalten|^included\s+in\s+another\s+service/i.test(srv)) {
-        srv = '';
-        includedInOther = true;
-        if (!dmg && !comm) return;
-      }
-
-      if (!comp && !srv && !comm) return;
-      if (/^(leistung|service|dienstleistung|fahrzeugkomponente|kommentar|status|kosten|ersatzteilkosten|letztes\s+update\s+am)$/i.test(comp || srv)) return;
-
-      var displayTitle = '';
-      if (comp && srv && !/^(andere|other)$/i.test(srv)) {
-        displayTitle = srv + ' > ' + comp;
-      } else if (comp) {
-        displayTitle = comp + (dmg && !/^(keine\s+leistung)$/i.test(dmg) ? (' (' + dmg + ')') : '');
-      } else if (srv && !/^(andere|other)$/i.test(srv)) {
-        displayTitle = srv;
-      } else {
-        displayTitle = comm;
-      }
-
-      if (!displayTitle || isDocumentOrFilename(displayTitle)) return;
-
-      var key = collapseDoubleConsonants([comp, srv, dmg, comm].join('|'));
-      if (!key || seenItems[key]) return;
-      seenItems[key] = 1;
-
-      out.items.push({
-        component: comp,
-        service: srv,
-        damage: dmg,
-        comment: comm,
-        title: displayTitle,
-        includedInOther: includedInOther,
-        source: entry.source || 'Carol'
+      if (!entry || !entry.partner || !entry.service || excludedPosition(entry)) return;
+      out.items.push(entry);
+      (entry.children || []).forEach(function (service) {
+        out.items.push({ service: service, partner: entry.partner, status: entry.status });
       });
     }
 
@@ -599,24 +434,21 @@
       var headers = Array.from(tables[tb].querySelectorAll('th')).map(function (th) {
         return String(th.innerText || '').trim().toLowerCase();
       });
-      var isPartsTable = headers.some(function (h) {
-        return h.indexOf('leistung') !== -1 || h.indexOf('ersatzteil') !== -1 || h.indexOf('service') !== -1;
-      });
-      if (!isPartsTable) continue;
+      var serviceCol = headers.findIndex(function (h) { return /^(leistung|service|dienstleistung)$/.test(h); });
+      var commentCol = headers.findIndex(function (h) { return /^(kommentar|comment)$/.test(h); });
+      var statusCol = headers.indexOf('status');
+      if (serviceCol < 0 || commentCol < 0 || statusCol < 0) continue;
 
       var rows = tables[tb].querySelectorAll('tbody tr');
       for (var r = 0; r < rows.length; r++) {
         var cells = rows[r].querySelectorAll('td');
-        if (cells.length >= 2) {
-          var c0 = String(cells[0].innerText || '').trim();
-          var c1 = String(cells[1].innerText || '').trim();
-          var c2 = cells[2] ? String(cells[2].innerText || '').trim() : '';
-          var srvCell = (!c0 && c1) ? c1 : c0;
-          var commCell = (!c0 && c1) ? c2 : c1;
-          if (srvCell && !isDocumentOrFilename(srvCell)) {
-            addStructuredItem({ service: srvCell, comment: commCell, source: 'Ersatzteile' });
-          }
-        }
+        if (!cells[serviceCol] || !cells[commentCol] || !cells[statusCol]) continue;
+        out.items.push({
+          service: strVal(cells[serviceCol].innerText),
+          comment: strVal(cells[commentCol].innerText),
+          spareStatus: strVal(cells[statusCol].innerText),
+          spare: true
+        });
       }
     }
 
@@ -654,49 +486,36 @@
       var tok = tokenLines[idx];
       var lType = getLabelType(tok);
 
-      if (/^beauftragt$/i.test(tok)) {
-        if (currentCard && (currentCard.component || currentCard.service || currentCard.comment)) {
-          addStructuredItem(currentCard);
-        }
-        currentCard = { damage: '', component: '', service: '', comment: '', partner: '', source: 'Carol' };
+      if (/^(beauftragt|commissioned|ordered|assigned)$/i.test(tok)) {
+        addStructuredItem(currentCard);
+        currentCard = { status: tok, children: [] };
         continue;
       }
 
-      if (lType) {
-        if (!currentCard) {
-          currentCard = { damage: '', component: '', service: '', comment: '', partner: '', source: 'Carol' };
-        }
-        if (lType === 'damage' && (currentCard.component || currentCard.service)) {
+      if (/^(abgelehnt|storniert|nicht beauftragt|declined|cancelled|imperfections?)$/i.test(tok)) {
+        currentCard = null;
+      }
+      if (lType && currentCard) {
+        if (currentCard[lType]) {
           addStructuredItem(currentCard);
-          currentCard = { damage: '', component: '', service: '', comment: '', partner: '', source: 'Carol' };
-        }
-        if (lType === 'service' && !currentCard.damage && !currentCard.component && currentCard.service) {
-          addStructuredItem(currentCard);
-          currentCard = { damage: '', component: '', service: '', comment: '', partner: '', source: 'Carol' };
+          currentCard = null;
+          continue;
         }
         if (lType === 'subservice') {
           while (idx + 1 < tokenLines.length) {
             var subTok = tokenLines[idx + 1];
-            if (getLabelType(subTok) || /^(beauftragt|vom\s+system\s+erstellt|total\s+supporting|räder|dokumente)$/i.test(subTok) || /^\d+\s+service\s*\|/i.test(subTok)) {
+            if (getLabelType(subTok) || /^(beauftragt|commissioned|ordered|assigned|vom\s+system\s+erstellt|total\s+supporting|räder|dokumente)$/i.test(subTok) || /^\d+\s+service\s*\|/i.test(subTok)) {
               break;
             }
-            addStructuredItem({ service: subTok, source: 'Wartung' });
-            currentCard.hasSubServices = true;
+            currentCard.children.push(subTok);
             idx++;
           }
           continue;
         }
         var val = (idx + 1 < tokenLines.length) ? tokenLines[idx + 1] : '';
         if (val && !getLabelType(val) && !/^beauftragt$/i.test(val) && !/^\d+\s+service\s*\|/i.test(val)) {
-          if (lType === 'damage') currentCard.damage = val;
-          else if (lType === 'component') currentCard.component = val;
-          else if (lType === 'service') currentCard.service = val;
-          else if (lType === 'partner') {
-            currentCard.partner = val;
-            if (/lack/i.test(val)) currentCard.source = 'Lack';
-            else if (/mechanik/i.test(val)) currentCard.source = 'Mechanik';
-          } else if (lType === 'comment') {
-            currentCard.comment = val;
+          currentCard[lType] = val;
+          if (lType === 'comment') {
             addStructuredItem(currentCard);
             currentCard = null;
           }
@@ -704,9 +523,7 @@
         }
       }
     }
-    if (currentCard && (currentCard.component || currentCard.service || currentCard.comment)) {
-      addStructuredItem(currentCard);
-    }
+    addStructuredItem(currentCard);
 
     return out;
   }
@@ -738,7 +555,7 @@
       var bestLen = 0;
       for (var j = 0; j < parts.length; j++) {
         var pNorm = collapseDoubleConsonants(parts[j].label);
-        if (pNorm.length >= 4 && (hasPhrase(compNorm, pNorm) || hasPhrase(pNorm, compNorm))) {
+        if (pNorm.length >= 4 && hasPhrase(compNorm, pNorm)) {
           if (pNorm.length > bestLen) {
             bestLen = pNorm.length;
             bestPart = parts[j];
@@ -823,6 +640,7 @@
 
   function expandText(s) {
     var n = ' ' + collapseDoubleConsonants(s) + ' ';
+    n = n.replace(/\bernuern\b/g, ' erneuern ');
     n = n.replace(/\bwss\b/g, ' windschutzscheibe ');
     n = n.replace(/\bern\b/g, ' ersetzen ');
     n = n.replace(/\bva\b/g, ' vorne ');
@@ -837,9 +655,186 @@
     n = n.replace(/\breplace\s+rear\s+left\s+tire\b/g, ' reifen hinten links erneuern ');
     n = n.replace(/\breplace\s+rear\s+brake\s+axle\s+disks\s+and\s+pads\b/g, ' bremsscheiben und belaege hinten ersetzen ');
     n = n.replace(/\breplace\s+front\s+brake\s+axle\s+disks\s+and\s+pads\b/g, ' bremsscheiben und belaege vorne ersetzen ');
-    n = n.replace(/\bengine\s+oil\s+including\s+filter\s+change\b/g, ' motoroelwechsel inkl filterersatz ');
+    n = n.replace(/\bengine oil (?:including filter )?change\b/g, ' motoroelwechsel inkl filterersatz ');
     n = n.replace(/\binterior\s+filter\s+change\b/g, ' innenraum filter ersetzen ');
     return n.replace(/\s+/g, ' ').trim();
+  }
+
+  var KVA_DETAILS_QUERY = `query refurbishmentDetails($id: UUID!) {
+    refurbishmentDetails(id: $id) {
+      id
+      vehicle { stockNumber vin make model subModel }
+      spareParts {
+        damageSpareParts { refurbishmentServiceId serviceName comment part type status }
+        vehicleServiceSpareParts { refurbishmentServiceId serviceName comment status }
+        serviceWorkSpareParts { refurbishmentServiceId serviceName comment status }
+      }
+    }
+  }`;
+
+  function joinComments() {
+    var values = Array.from(arguments).map(strVal).filter(function (v) {
+      return v && !/^(-|–|keine kommentare verfügbar\.?|no comments available\.?)$/i.test(v);
+    });
+    return Array.from(new Set(values)).join(' · ');
+  }
+
+  function readCarolPositions(details, check, connections) {
+    var partners = new Map();
+    connections.forEach(function (connection) {
+      if (!connection) return;
+      var name = strVal(connection.partner);
+      var site = strVal(connection.mainWorkshop);
+      if (connection.id && name) partners.set(connection.id, [name, site].filter(Boolean).join(' – '));
+    });
+    var positions = new Map();
+    var spareParts = details && details.spareParts;
+    ['damageSpareParts', 'vehicleServiceSpareParts', 'serviceWorkSpareParts'].forEach(function (group) {
+      ((spareParts && spareParts[group]) || []).forEach(function (row) {
+        if (!row) return;
+        var id = row.refurbishmentServiceId || row;
+        var entry = positions.get(id) || { id: row.refurbishmentServiceId, spare: true };
+        entry.spareService = strVal(row.serviceName) || entry.spareService;
+        entry.service = entry.spareService;
+        entry.component = strVal(row.part) || entry.component;
+        entry.damage = strVal(row.type) || entry.damage;
+        entry.comment = joinComments(entry.comment, row.comment);
+        entry.spareStatus = row.status;
+        positions.set(id, entry);
+      });
+    });
+    ((check && check.items) || []).forEach(function (item) {
+      if (!item || !item.entityId) return;
+      var entry = positions.get(item.entityId) || { id: item.entityId };
+      if (!/^(SERVICE|DAMAGE|VEHICLE_SERVICE|SERVICE_WORK)$/.test(item.entityType)) {
+        if (/IMPERFECTION/i.test(item.entityType)) {
+          entry.excluded = true;
+          positions.set(item.entityId, entry);
+        }
+        return;
+      }
+      positions.set(item.entityId, entry);
+      var value = kvaEffectiveVal(item);
+      if (!value || !value.payload) return;
+      var p = value.payload;
+      if (p.payloadType === 'DAMAGE_CANCELLATION') {
+        if (p.cancelReason && value.state !== 'DECLINED') entry.excluded = true;
+        return;
+      }
+      if (/^(DECLINED|CANCELLED|REJECTED)$/.test(value.state)) entry.excluded = true;
+      if (p.payloadType === 'VEHICLE_SERVICE_NAME' || p.payloadType === 'DAMAGE_SERVICE_NAME') {
+        entry.service = strVal(p.name) || entry.service;
+        entry.type = p.type;
+        entry.confirmed = value.state === 'CONFIRMED';
+      } else if (p.payloadType === 'DAMAGE_TYPE') {
+        entry.component = strVal(p.partName) || entry.component;
+        entry.damage = strVal(p.typeName) || entry.damage;
+        if (/imperfection/i.test([p.area, p.subArea].join(' '))) entry.excluded = true;
+      } else if (p.payloadType === 'PARTNER_WORKSHOP_CONNECTION') {
+        entry.partner = partners.get(p.id);
+        entry.partnerId = p.id;
+      } else if (p.payloadType === 'SERVICE_STATE') {
+        entry.status = p.serviceState;
+      } else if (p.payloadType === 'SERVICE_COMMENT') {
+        entry.comment = joinComments(entry.comment, p.comment);
+      } else if (p.payloadType === 'EC_COMMON_PAYLOAD' && p.sparePart) {
+        entry.spare = true;
+        entry.comment = joinComments(entry.comment, p.sparePart.comment);
+        entry.spareStatus = p.sparePart.status;
+      }
+    });
+    return Array.from(positions.values());
+  }
+
+  function positionKey(entry) {
+    return [expandText(entry.service), expandText(entry.component)].join('|');
+  }
+
+  function mergeVisiblePositions(api, visible) {
+    var merged = api.slice();
+    var cards = visible.filter(function (row) { return !row.spare; });
+    var parts = visible.filter(function (row) { return row.spare; });
+    cards.concat(parts).forEach(function (row) {
+      var key = positionKey(row);
+      var matches = merged.filter(function (item) {
+        return positionKey(item) === key || (row.spare && item.spareService && expandText(item.spareService) === expandText(row.service));
+      });
+      if (!matches.length) {
+        merged.push(row);
+        return;
+      }
+      if (matches.length !== 1) return;
+      var entry = matches[0];
+      if (entry.partner && row.partner && allowedPartner(entry.partner) !== allowedPartner(row.partner)) {
+        entry.excluded = true;
+        return;
+      }
+      entry.partner = entry.partner || row.partner;
+      entry.status = entry.status || row.status;
+      entry.spare = entry.spare || row.spare;
+      entry.spareStatus = entry.spareStatus || row.spareStatus;
+      entry.comment = joinComments(entry.comment, row.comment);
+    });
+    return merged;
+  }
+
+  function allowedPartner(raw) {
+    var name = normTxt(raw).replace(/\bworkshop hemau\b/g, '').trim().replace(/\s+/g, ' ');
+    return /^(?:autohero hemau )?(?:mechanik|lack (?:und )?dell(?:e|en)|lack|dell(?:e|en))$/.test(name)
+      || /^team matijevic gbr$/.test(name);
+  }
+
+  function excludedPosition(entry) {
+    var label = [entry.service, entry.spareService, entry.component, entry.damage, entry.type].join(' ');
+    var text = normTxt(label);
+    return entry.excluded || !text
+      || /\.(pdf|jpg|jpeg|png|webp|gif|bmp|heic|docx?|xlsx?)\b/i.test(label)
+      || /\b(imperfections?|diagnos\w*|hu|hauptuntersuchung|nachuntersuchung|main inspection|reinspection|re inspection|gtue|gtu|aussenreinigung|innenreinigung|fahrzeugreinigung|aufbereitung|fotos?|photos?|cleaning|marketing bilder|dokumente?|documents?|obd bericht|service nachweis|service buch|zulassungsbescheinigung)\b/.test(text)
+      || /\b(in anderer dienstleistung enthalten|included in another service)\b/.test(text)
+      || /\b(declined|rejected|cancelled|canceled|storniert|abgelehnt|nicht beauftragt|not commissioned|not assigned)\b/.test(normTxt([entry.status, entry.spareStatus].join(' ')));
+  }
+
+  function selectCarolPositions(entries, warnings) {
+    var selected = [];
+    var liters = new Set();
+    var seen = new Map();
+    entries.forEach(function (entry) {
+      if (excludedPosition(entry)) return;
+      var label = [entry.component, entry.service].filter(Boolean).join(' ');
+      if (!label) return;
+      var core = expandText(label);
+      var tire = entry.spare && /\breifen (vorne|hinten) (links|rechts) (erneuern|ersetzen)\b/.test(core);
+      if (entry.partner && !allowedPartner(entry.partner)) return;
+      var commissioned = entry.status
+        ? /^(?:service )?(beauftragt|commissioned|assigned|ordered|authorized|approved|confirmed)$/.test(normTxt(entry.status))
+        : entry.confirmed || entry.spare;
+      if (!commissioned || (!entry.partner && !tire)) {
+        warnings.push('Bitte prüfen: ' + label + (!entry.partner ? ' – Partner unbekannt' : ' – Status: ' + (entry.status || 'unbekannt')));
+        return;
+      }
+      entry.title = label;
+      entry.comment = joinComments(entry.comment);
+      if (/\b(motoroel\w*|motorenoel|oelwechsel|engine oil)\b/.test(core)
+          || (/^(wartung|maintenance)$/.test(core) && /\b(motoroel\w*|motorenoel|engine oil|viskositaet)\b/.test(normTxt(entry.comment)))) {
+        var re = /\b(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:liter|litres?|liters?|l)\b/gi;
+        var match;
+        while ((match = re.exec(entry.comment))) {
+          var amount = Number(match[1].replace(',', '.'));
+          if (amount > 0) liters.add(amount);
+        }
+      }
+      var key = positionKey(entry) + '|' + normTxt(entry.damage);
+      if (seen.has(key)) {
+        var existing = seen.get(key);
+        existing.comment = joinComments(existing.comment, entry.comment);
+      } else {
+        seen.set(key, entry);
+        selected.push(entry);
+      }
+    });
+    var amounts = Array.from(liters, function (n) { return n.toFixed(2).replace('.', ','); });
+    if (amounts.length > 1) warnings.push('Unterschiedliche Motorölmengen: ' + amounts.join(' / ') + ' L. Füllmenge manuell eintragen.');
+    return { items: selected, liters: amounts.length === 1 ? amounts[0] : '' };
   }
 
   function autoMatchItems(items) {
@@ -852,7 +847,7 @@
     state.freeParts = ['', '', '', '', '', ''];
 
     var meta = state.meta || FALLBACK_META;
-    var unmatched = [];
+    state.unmatched = [];
 
     var rules = [
       { kind: 'd', tokens: ['batterie', 'laden'], all: ['batterie', 'laden'] },
@@ -871,7 +866,6 @@
       { kind: 'd', tokens: ['windschutzscheibe', 'ersetzen'], all: ['windschutzscheibe', 'ersetzen'], blockIf: ['smart'] },
       { kind: 'd', tokens: ['antenne', 'ersetzen'], all: ['antenne', 'ersetzen'] },
       { kind: 'd', tokens: ['ozon'], words: ['ozon', 'ozonbehandlung'] },
-      { kind: 'd', tokens: ['diagnose'], all: ['diagnose', 'vasold'] },
       { kind: 'd', tokens: ['fehlerspeicher'], words: ['fehlerspeicher'] },
       { kind: 'd', tokens: ['oelverlust'], words: ['oelverlust'] },
       { kind: 'd', tokens: ['marderschutz'], words: ['marderschutz'] },
@@ -895,17 +889,10 @@
     ];
 
     items.forEach(function (entry) {
-      var isGenericWrapper = /^(andere|other|diagnose)$/i.test(String(entry.service || '').trim());
-      if (/^wartung$/i.test(String(entry.service || '').trim()) && /motoröl|motoroel|viskosität/i.test(String(entry.comment || ''))) {
-        return;
-      }
-
-      var coreText = isGenericWrapper
-        ? [entry.component, entry.damage].filter(Boolean).join(' ')
-        : [entry.component, entry.service, entry.damage, entry.title].filter(Boolean).join(' ');
+      if (/^(wartung|maintenance)$/i.test(entry.service)) return;
+      var coreText = [entry.component, entry.service, entry.damage].filter(Boolean).join(' ');
       var commText = String(entry.comment || '');
       var expCore = expandText(coreText);
-      var expComm = expandText(commText);
       var expAll = expandText((coreText + ' ' + commText).trim());
       var hit = false;
 
@@ -914,14 +901,6 @@
         var matchedPart = findExactSheetPart(entry.component, coreText);
         if (matchedPart) {
           addOrMergeAutoBodyWork(matchedPart, bodyActs);
-          hit = true;
-        }
-      }
-
-      if (!hit && entry.component && /^(ersetzen|reparieren|instandsetzen)$/i.test(String(entry.service || '').trim())) {
-        var matchedRepPart = findExactSheetPart(entry.component, '');
-        if (matchedRepPart) {
-          addOrMergeAutoBodyWork(matchedRepPart, [5]);
           hit = true;
         }
       }
@@ -941,7 +920,7 @@
       if (!hit) {
         meta.workItems.forEach(function (wIt) {
           if (wIt.row === 10) return;
-          if (hasPhrase(expCore, wIt.label) || (!entry.component && hasPhrase(expComm, wIt.label))) {
+          if (hasPhrase(expCore, wIt.label)) {
             state.workSel[wIt.row] = true;
             state.autoWork[wIt.row] = true;
             hit = true;
@@ -949,8 +928,8 @@
         });
 
         meta.dItems.forEach(function (dIt) {
-          if (dIt.row === 13 && !hasWord(expAll, 'vasold')) return;
-          if (hasPhrase(expCore, dIt.label) || (!entry.component && hasPhrase(expComm, dIt.label))) {
+          if (dIt.row === 13) return;
+          if (hasPhrase(expCore, dIt.label)) {
             if (dIt.row === 3 && hasWord(expAll, 'laden')) return;
             state.dSel[dIt.row] = true;
             state.autoD[dIt.row] = true;
@@ -960,7 +939,7 @@
       }
 
       if (!hit) {
-        var checkTarget = entry.component ? expCore : expAll;
+        var checkTarget = expCore;
         rules.forEach(function (rule) {
           if (rule.blockIf) {
             for (var b = 0; b < rule.blockIf.length; b++) {
@@ -990,22 +969,14 @@
         });
       }
 
-      if (!hit && !entry.includedInOther) {
-        var freeLine = '';
-        if (entry.component && entry.service && !isGenericWrapper) {
-          freeLine = entry.component + ' ' + entry.service.toLowerCase();
-        } else if (!entry.component && isGenericWrapper && entry.comment) {
-          freeLine = entry.comment;
-        } else if (entry.component) {
-          freeLine = entry.component + (entry.damage ? (' (' + entry.damage + ')') : '');
-        } else if (entry.service && !isGenericWrapper) {
-          freeLine = entry.service;
-        }
-        freeLine = String(freeLine || '').replace(/\s*\/\/\s*EQA:.*$/i, '').trim();
-        if (freeLine && unmatched.indexOf(freeLine) === -1) {
-          unmatched.push(freeLine);
+      if (!hit && entry.component && /^(ersetzen|replace)$/i.test(entry.service)) {
+        var matchedRepPart = findExactSheetPart(entry.component, '');
+        if (matchedRepPart) {
+          addOrMergeAutoBodyWork(matchedRepPart, [5]);
+          hit = true;
         }
       }
+      if (!hit) state.unmatched.push('Keine Zuordnung: ' + entry.title + ' – bitte manuell prüfen.');
     });
 
     if (state.workSel[12]) {
@@ -1013,45 +984,92 @@
       state.autoWork[14] = true;
     }
 
-    for (var f = 0; f < Math.min(6, unmatched.length); f++) {
-      state.freeMech[f] = unmatched[f];
+  }
+
+  function clearVehicle(refId) {
+    state.scanId++;
+    Object.assign(state, {
+      refId: refId, scanning: false, loadedStock: '', stockId: '', modell: '', vin: '',
+      erstzulassung: '', getriebe: '', km: '', kba: '', huStatus: 'unknown', huDueDate: '',
+      huDoneDate: '', nach: 'nein', nachDatum: '', liters: '', oilRow: 0,
+      carolItems: [], warnings: [], _orderedParts: 0
+    });
+    autoMatchItems([]);
+  }
+
+  async function scanAndPopulateFromCarol(force) {
+    var refId = kvaCurrentRefurbishmentId();
+    if (state.busy || (!force && state.refId === refId && (state.scanning || state.loadedStock))) return;
+    clearVehicle(refId);
+    if (!refId) {
+      state.warnings.push('Bitte einen Carol-Auftrag öffnen.');
+      renderHud();
+      return;
     }
-    for (var fp = 6; fp < Math.min(12, unmatched.length); fp++) {
-      state.freeParts[fp - 6] = unmatched[fp];
+    var scanId = state.scanId;
+    state.scanning = true;
+    renderHud();
+    try {
+      var results = await Promise.allSettled([
+        kvaGqlOne('refurbishmentDetails', KVA_DETAILS_QUERY, { id: refId }, 'de-DE'),
+        kvaGqlOne('entryCheckPostAuthorization', KVA_ENTRY_CHECK_QUERY, { refurbishmentId: refId }, 'de-DE'),
+        kvaUserWorkshops('id partner { name } mainWorkshop { name }')
+      ]);
+      if (state.scanId !== scanId || kvaCurrentRefurbishmentId() !== refId) return;
+      var details = results[0].value && results[0].value.refurbishmentDetails;
+      var check = results[1].value && results[1].value.entryCheckPostAuthorization;
+      var vehicle = details && details.vehicle;
+      var page = scrapeCarolDom();
+      if (details && details.id !== refId) throw new Error('Carol meldet einen anderen Auftrag.');
+      var stock = strVal(vehicle && vehicle.stockNumber).toUpperCase();
+      var vin = strVal(vehicle && vehicle.vin).toUpperCase();
+      if ((stock && page.stockId && stock !== page.stockId) || (vin && page.vin && vin !== page.vin)) {
+        throw new Error('Fahrzeugwechsel erkannt. Nach dem Laden bitte neu einlesen.');
+      }
+      if (!stock && !vin) throw new Error('Carol-API: Fahrzeug nicht bestätigt. Bitte neu einlesen.');
+      if (!(stock && page.stockId === stock) && !(vin && page.vin === vin)) {
+        state.warnings.push('Carol-Seite noch nicht zugeordnet. HU und weitere Fahrzeugdaten bitte neu einlesen.');
+        page = { items: [] };
+      }
+      if (!check || !Array.isArray(check.items)) state.warnings.push('Nachautorisierung nicht verfügbar. Arbeiten ohne Ersatzteil bitte prüfen.');
+      if (results[2].status === 'rejected') state.warnings.push('Partnerliste nicht verfügbar. Zuordnung nur über sichtbare Partnerangaben.');
+      var api = readCarolPositions(details, check, results[2].value || []);
+      var visible = page.items.filter(function (row) { return !row.spare || !details.spareParts; });
+      var parsed = selectCarolPositions(mergeVisiblePositions(api, visible), state.warnings);
+      state.stockId = stock || page.stockId || '';
+      state.vin = vin || page.vin || '';
+      state.modell = cleanModelString([vehicle.make, vehicle.model, vehicle.subModel].map(strVal).filter(Boolean).join(' ')) || page.modell || '';
+      state.erstzulassung = page.erstzulassung || '';
+      state.getriebe = page.getriebe || '';
+      state.km = page.km || '';
+      state.huStatus = page.huStatus || 'unknown';
+      state.huDueDate = page.huDueDate || '';
+      state.huDoneDate = page.huDoneDate || '';
+      state.nach = state.huStatus === 'failed' ? 'ja' : 'nein';
+      state.nachDatum = state.huDueDate;
+      state.carolItems = parsed.items;
+      state.liters = parsed.liters;
+      autoMatchItems(parsed.items);
+      state.loadedStock = state.stockId;
+    } catch (err) {
+      if (state.scanId === scanId) state.warnings.push('Einlesen fehlgeschlagen: ' + err.message);
+    } finally {
+      if (state.scanId === scanId) {
+        state.scanning = false;
+        renderHud();
+      }
     }
   }
 
-  function scanAndPopulateFromCarol(force) {
-    expandCollapsedCarolServices();
-    var scraped = scrapeCarolDom();
-    if (!scraped.stockId && !scraped.vin) return false;
+  function currentVehicleReady() {
+    return !state.scanning && !!state.loadedStock && state.stockId === state.loadedStock
+      && state.refId === kvaCurrentRefurbishmentId();
+  }
 
-    var isNewCar = force || (scraped.stockId && scraped.stockId !== state.lastScannedSid);
-    state.stockId = scraped.stockId || state.stockId;
-    state.modell = scraped.modell || state.modell;
-    state.vin = scraped.vin || state.vin;
-    state.erstzulassung = scraped.erstzulassung || state.erstzulassung;
-    state.getriebe = scraped.getriebe || state.getriebe;
-    state.km = scraped.km || state.km;
-    state.huStatus = scraped.huStatus || 'unknown';
-    state.huDueDate = scraped.huDueDate || state.huDueDate || '';
-    state.huDoneDate = scraped.huDoneDate || state.huDoneDate || '';
-    state.carolItems = scraped.items || [];
-
-    if (scraped.detectedLiters && (isNewCar || !state.liters)) {
-      state.liters = scraped.detectedLiters;
+  function assertCurrentVehicle(stockId) {
+    if (!currentVehicleReady() || stockId !== state.loadedStock) {
+      throw new Error('Carol-Auftrag nicht mehr eindeutig. Bitte neu einlesen.');
     }
-
-    if (isNewCar) {
-      state.lastScannedSid = state.stockId;
-      state.nach = state.huStatus === 'failed' ? 'ja' : 'nein';
-      state.nachDatum = state.huDueDate || '';
-      autoMatchItems(state.carolItems);
-    } else if (state.huDueDate && !state.nachDatum) {
-      state.nachDatum = state.huDueDate;
-    }
-    renderHud();
-    return true;
   }
 
   function callBackend(payload, cb) {
@@ -1087,7 +1105,8 @@
       if (res && res.success && res.workItems) {
         state.meta = res;
         setStored(STORE_META_KEY, JSON.stringify(res));
-        if (state.carolItems && state.carolItems.length) {
+        if (state.open && state.loadedStock) syncInputsFromDom();
+        if (!state.open && state.carolItems.length) {
           autoMatchItems(state.carolItems);
         }
         renderHud();
@@ -1180,7 +1199,8 @@
     return false;
   }
 
-  async function autoUploadPdfInCarol(pdfB64, fileName) {
+  async function autoUploadPdfInCarol(pdfB64, fileName, stockId) {
+    assertCurrentVehicle(stockId);
     setHudStatus('wait', 'Öffne Carol Dokumenten-Upload für ' + fileName + '…');
     var openUploadBtn = findButtonByText(/dokument\s+hochladen|upload\s+document/i);
     if (!openUploadBtn) {
@@ -1200,7 +1220,9 @@
     var modal = fileInput.closest('[role="dialog"], [class*="modal"], [class*="Modal"], form') || document.body;
     await sleep(300);
 
+    assertCurrentVehicle(stockId);
     await selectDropdownOption(modal, /^(andere|other)$/i);
+    assertCurrentVehicle(stockId);
 
     var textInputs = modal.querySelectorAll('input[type="text"], input:not([type]), textarea');
     for (var i = 0; i < textInputs.length; i++) {
@@ -1243,6 +1265,7 @@
     if (!submitBtn) {
       throw new Error('Button "Hochladen" im Modal nicht gefunden.');
     }
+    assertCurrentVehicle(stockId);
     submitBtn.click();
     await sleep(1200);
     return true;
@@ -1367,7 +1390,7 @@
     return arr;
   }
 
-  async function kvaGqlBatch(ops, retried) {
+  async function kvaGqlBatch(ops, retried, language) {
     var token = await kvaEnsureFreshLogin();
     var pageWin = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
     var version = (pageWin.REACT_CFG && pageWin.REACT_CFG.VITE_INFO_VERSION) || 'v4.32.1';
@@ -1375,7 +1398,7 @@
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'accept-language': 'en-GB',
+        'accept-language': language || 'en-GB',
         'x-carol-frontend-version': version,
         'authorization': 'Bearer ' + token
       },
@@ -1383,14 +1406,14 @@
     });
     if (res.status === 401 && !retried) {
       await kvaRefreshAuth();
-      return kvaGqlBatch(ops, true);
+      return kvaGqlBatch(ops, true, language);
     }
     if (!res.ok) throw new Error('Carol API HTTP ' + res.status);
     return kvaAssertGql(await res.json());
   }
 
-  async function kvaGqlOne(operationName, query, variables) {
-    var arr = await kvaGqlBatch([{ operationName: operationName, variables: variables, query: query }], false);
+  async function kvaGqlOne(operationName, query, variables, language) {
+    var arr = await kvaGqlBatch([{ operationName: operationName, variables: variables, query: query }], false, language);
     return arr[0] && arr[0].data;
   }
 
@@ -1399,18 +1422,22 @@
     return m ? m[1] : '';
   }
 
-  async function kvaLoadWorkshopIds() {
-    if (kvaWorkshopIds && kvaWorkshopIds.length) return kvaWorkshopIds;
+  async function kvaUserWorkshops(fields) {
     var auth = kvaReadAuth();
     var payload = kvaDecodeJwt(auth && auth.access_token);
     var userId = payload && (payload.user_uuid || payload.userUuid || payload.sub);
     if (!userId) throw new Error('Carol Benutzer konnte nicht gelesen werden');
     var data = await kvaGqlOne(
       'user',
-      'query user($id: UUID!) { user(id: $id) { userPartnerWorkshopConnections { mainWorkshop { branchId } } } }',
+      'query user($id: UUID!) { user(id: $id) { userPartnerWorkshopConnections { ' + fields + ' } } }',
       { id: userId }
     );
-    var conns = (data && data.user && data.user.userPartnerWorkshopConnections) || [];
+    return (data && data.user && data.user.userPartnerWorkshopConnections) || [];
+  }
+
+  async function kvaLoadWorkshopIds() {
+    if (kvaWorkshopIds && kvaWorkshopIds.length) return kvaWorkshopIds;
+    var conns = await kvaUserWorkshops('mainWorkshop { branchId }');
     var ids = [];
     var i;
     for (i = 0; i < conns.length; i++) {
@@ -1503,6 +1530,7 @@
   }
 
   async function autoSetPartsOrderedInCarol(stockId) {
+    assertCurrentVehicle(stockId);
     setHudStatus('wait', 'Setze Ersatzteile per Carol-API auf Bestellt…');
     var refId = await kvaResolveRefurbishmentId(stockId);
     var pa = await kvaGqlOne('entryCheckPostAuthorization', KVA_ENTRY_CHECK_QUERY, { refurbishmentId: refId });
@@ -1572,6 +1600,7 @@
       }
     });
     if (!spareCount) throw new Error('Keine Ersatzteile auf diesem Auftrag');
+    assertCurrentVehicle(stockId);
     if (updateBatches.length) {
       await kvaGqlBatch(updateBatches.map(function (inputs) {
         return {
@@ -1582,6 +1611,7 @@
       }), false);
     }
     if (createBatches.length) {
+      assertCurrentVehicle(stockId);
       await kvaGqlBatch(createBatches.map(function (inputs) {
         return {
           operationName: 'createEntryCheckItemValues',
@@ -1590,6 +1620,7 @@
         };
       }), false);
     }
+    assertCurrentVehicle(stockId);
     setHudStatus('wait', 'Schließe die Nachautorisierung ab…');
     await kvaGqlOne(
       'postAuthorizeEntryCheck',
@@ -1613,14 +1644,18 @@
   }
 
   function hasValidLiters() {
-    var n = parseFloat(String(state.liters || '').replace(',', '.').trim());
-    return !isNaN(n) && n > 0;
+    var raw = String(state.liters || '').replace(',', '.').trim();
+    return /^\d{1,2}(?:\.\d{1,2})?$/.test(raw) && Number(raw) > 0;
   }
 
   async function runFullAutomation() {
     if (state.busy) return;
     syncInputsFromDom();
 
+    if (!currentVehicleReady()) {
+      setHudStatus('err', 'Bitte den aktuellen Carol-Auftrag neu einlesen.');
+      return;
+    }
     if (!state.stockId || !state.modell || !state.vin) {
       setHudStatus('err', 'Stock ID, Modell und VIN sind Pflichtfelder.');
       return;
@@ -1637,7 +1672,7 @@
       return;
     }
 
-    if (isOilLitersRequired() && !hasValidLiters()) {
+    if ((isOilLitersRequired() || state.liters) && !hasValidLiters()) {
       var litEl = document.getElementById('kva-in-lit');
       if (litEl) {
         litEl.style.borderColor = '#f85149';
@@ -1695,12 +1730,12 @@
       try {
         if (state.autoUploadPdf && res.pdfB64) {
           setHudStatus('wait', '2/3 · Lade ' + res.fileName + ' automatisch in Carol hoch…');
-          await autoUploadPdfInCarol(res.pdfB64, res.fileName);
+          await autoUploadPdfInCarol(res.pdfB64, res.fileName, payload.stockId);
         }
 
         if (state.autoOrderParts) {
           setHudStatus('wait', '3/3 · Setze Ersatzteile per API auf Bestellt und schließe ab…');
-          var ordered = await autoSetPartsOrderedInCarol(state.stockId);
+          var ordered = await autoSetPartsOrderedInCarol(payload.stockId);
           state._orderedParts = ordered;
         }
 
@@ -1781,6 +1816,7 @@
       fab.type = 'button';
       fab.innerHTML = '<span>⚡ KVA Auftrag</span>';
       fab.addEventListener('click', function () {
+        if (state.open) syncInputsFromDom();
         state.open = !state.open;
         if (state.open) scanAndPopulateFromCarol(false);
         renderHud();
@@ -1845,13 +1881,16 @@
       huBadgeHtml = '<span class="kva-pill">HU BESTANDEN ✓</span>';
     }
 
+    var notices = state.warnings.concat(state.unmatched);
+    var noticeHtml = notices.length ? '<div class="kva-sec" style="color:#f2cc60;" role="alert">'
+      + notices.map(esc).join('<br>') + '</div>' : '';
     var carolListHtml = '';
     if (state.carolItems.length) {
       carolListHtml = '<ul class="kva-items">' + state.carolItems.map(function (it) {
         return '<li><b>' + esc(it.title) + '</b>' + (it.comment ? (' <span style="color:#93a1b5;">— ' + esc(it.comment) + '</span>') : '') + '</li>';
       }).join('') + '</ul>';
     } else {
-      carolListHtml = '<div style="color:#93a1b5;font-size:12px;">Noch keine Positionen erkannt — klicke oben auf "Neu einlesen".</div>';
+      carolListHtml = '<div style="color:#93a1b5;font-size:12px;">' + (state.scanning ? 'Lese Carol-Daten…' : 'Keine passenden Positionen erkannt.') + '</div>';
     }
 
     var workHtml = (meta.workItems || []).filter(function (it) { return it.row !== 10; }).map(function (it) {
@@ -1864,7 +1903,7 @@
         + '</label>';
     }).join('');
 
-    var dHtml = (meta.dItems || []).map(function (it) {
+    var dHtml = (meta.dItems || []).filter(function (it) { return it.row !== 13; }).map(function (it) {
       var on = !!state.dSel[it.row];
       var isAuto = !!state.autoD[it.row];
       return '<label class="kva-chk' + (on ? ' on' : '') + (isAuto ? ' auto' : '') + '">'
@@ -1917,17 +1956,18 @@
     dr.innerHTML = ''
       + '<div class="kva-head">'
       + '<div class="kva-title">⚡ KVA Werkstattauftrag <span style="font-size:11px;color:#93a1b5;font-weight:500;">v' + VER + '</span></div>'
-      + '<button type="button" class="kva-ibtn" id="kva-btn-rescan">↻ Neu einlesen</button>'
+      + '<button type="button" class="kva-ibtn" id="kva-btn-rescan"' + (state.busy ? ' disabled' : '') + '>↻ Neu einlesen</button>'
       + '<button type="button" class="kva-ibtn" id="kva-btn-cfg" title="Einstellungen">⚙</button>'
       + '<button type="button" class="kva-ibtn" id="kva-btn-close">✕</button>'
       + '</div>'
       + '<div class="kva-body">'
       + settingsHtml
       + '<div id="kva-status-box" class="kva-status"></div>'
+      + noticeHtml
       + '<div class="kva-sec">'
       + '<h4><span>Fahrzeugdaten (aus Carol)</span>' + huBadgeHtml + '</h4>'
       + '<div class="kva-grid3" style="margin-bottom:8px;">'
-      + '<div class="kva-fld"><label>Stock ID</label><input id="kva-in-sid" value="' + esc(state.stockId) + '"></div>'
+      + '<div class="kva-fld"><label>Stock ID</label><input id="kva-in-sid" readonly value="' + esc(state.stockId) + '"></div>'
       + '<div class="kva-fld" style="grid-column:span 2;"><label>Modell</label><input id="kva-in-mod" value="' + esc(state.modell) + '"></div>'
       + '</div>'
       + '<div class="kva-grid3">'
@@ -2014,11 +2054,11 @@
       + '</div>'
       + '</div>'
       + '<div class="kva-foot">'
-      + '<button type="button" class="kva-cta" id="kva-btn-run"' + (state.busy ? ' disabled' : '') + '>'
+      + '<button type="button" class="kva-cta" id="kva-btn-run"' + (state.busy || !currentVehicleReady() ? ' disabled' : '') + '>'
       + (state.busy ? '⏳ Verarbeitung läuft…' : '🚀 Auftrag erstellen, PDF in Carol hochladen & Abschließen')
       + '</button>'
       + '<div style="display:flex;gap:6px;">'
-      + '<button type="button" class="kva-ibtn" id="kva-btn-only-parts" style="flex:1;">📦 Nur Ersatzteile -> Bestellt</button>'
+      + '<button type="button" class="kva-ibtn" id="kva-btn-only-parts" style="flex:1;"' + (state.busy || !currentVehicleReady() ? ' disabled' : '') + '>📦 Nur Ersatzteile -> Bestellt</button>'
       + '<button type="button" class="kva-ibtn" id="kva-btn-reset-sheet">Sheet Reset</button>'
       + '</div>'
       + '</div>';
@@ -2028,12 +2068,11 @@
 
   function bindHudEvents() {
     var closeBtn = document.getElementById('kva-btn-close');
-    if (closeBtn) closeBtn.addEventListener('click', function () { state.open = false; renderHud(); });
+    if (closeBtn) closeBtn.addEventListener('click', function () { syncInputsFromDom(); state.open = false; renderHud(); });
 
     var rescanBtn = document.getElementById('kva-btn-rescan');
     if (rescanBtn) rescanBtn.addEventListener('click', function () {
       scanAndPopulateFromCarol(true);
-      setHudStatus('ok', 'Fahrzeug-, Lack- und Service-Daten aus Carol neu eingelesen.');
     });
 
     var cfgBtn = document.getElementById('kva-btn-cfg');
@@ -2193,16 +2232,16 @@
   function checkPendingAutoPartsSession() {
     try {
       var pendingSid = sessionStorage.getItem(STORE_AUTO_PARTS_KEY);
-      if (pendingSid && /nachautorisierung/i.test(getPageTextWithoutDrawer())) {
+      if (!state.busy && currentVehicleReady() && pendingSid === state.loadedStock && /nachautorisierung/i.test(getPageTextWithoutDrawer())) {
         sessionStorage.removeItem(STORE_AUTO_PARTS_KEY);
         setTimeout(function () {
-          autoSetPartsOrderedInCarol(pendingSid);
+          if (!state.busy && currentVehicleReady() && pendingSid === state.loadedStock) {
+            autoSetPartsOrderedInCarol(pendingSid).catch(function (err) { setHudStatus('err', err.message); });
+          }
         }, 700);
       }
     } catch (e) {}
   }
-
-  injectGraphqlHook();
 
   function boot() {
     if (!document.body) {
@@ -2212,17 +2251,15 @@
     ensureDom();
     if (getWebAppUrl()) fetchBackendMeta();
 
-    var lastHref = '';
     setInterval(function () {
       ensureDom();
-      checkPendingAutoPartsSession();
-      if (location.href !== lastHref) {
-        lastHref = location.href;
-        if (isRefurbDetailPage()) {
-          setTimeout(function () { scanAndPopulateFromCarol(false); }, 900);
-        }
+      var refId = kvaCurrentRefurbishmentId();
+      if (state.refId !== refId && !state.busy) {
+        if (state.open) scanAndPopulateFromCarol(false);
+        else clearVehicle(refId);
       }
-    }, 1200);
+      checkPendingAutoPartsSession();
+    }, 500);
   }
 
   boot();
