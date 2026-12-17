@@ -14,12 +14,11 @@ Ziel: Der Besteller prüft die erkannten Arbeiten im Carol-HUD und startet einen
 ## Festgelegt am 17.12.2026
 
 - **N4Parts:** Checkbox und Start im KVA-HUD lösen die Bestellung ohne zweite Bestätigung aus. Bestellnummer **und** Warenkorb-/Packzettel-Download sind erforderlich.
-- **Reifen Seng:** Daten aus dem Carol-Ersatzteilkommentar. Bis einschließlich 11:45 Uhr heute, ab 11:46 Uhr Folgetag (Europe/Berlin).
+- **Reifen Seng:** Montag bis Donnerstag bis einschließlich 11:45 Uhr heute, ab 11:46 Uhr Folgetag (Europe/Berlin). Bestellungen von Freitag bis Sonntag kommen auf die Montagsliste.
+- **Tageslimit:** Maximal 78 Reifen je Liste, gezählt nach Menge in `D10:D`. Passt der Auftrag nicht mehr vollständig, den nächsten Bestelltag prüfen.
 - **Tagesblatt fehlt:** Fehler melden, manuell bearbeiten. Kein Blatt anlegen oder kopieren.
 - **Nachtrag, Spalte C:** `N4P123456 + Reifen Seng – Francesco`. Nur erfolgreich eingetragene Reifen kennzeichnen.
 - **Reihenfolge:** Erst die Carol-Daten prüfen, danach die Bestellautomatisierung bauen.
-
-**Noch offen:** Freitag nach 11:45 Uhr direkt Montag wählen? Bis zur Entscheidung gilt der nächste Kalendertag. Fehlt das Blatt, gilt die Fehlermeldung; nicht selbstständig zum nächsten vorhandenen Blatt springen.
 
 ## v1.7.0 Carol-Daten und Filter
 
@@ -60,10 +59,23 @@ Basis: [KVA-Backend v1.6.0](KVA_Server.js), [Carol-HUD](carol-kva-auftrag.user.j
 - [ ] Kommentar je Position auswerten. Gleiche Spezifikationen zusammenfassen, unterschiedliche Größen, Saison oder Indizes getrennt schreiben.
 - [ ] Beispiel aus Carol: zweimal `215/55 R18 99V // Allwetterreifen bei Reifen Seng` vorne links/rechts ergibt **eine Zeile**, Menge `2`, Saison `Ganzjahres`, Größe `215/55 R18`, Lastindex `99`, GW-Index `V`. Dropdown-Werte vor dem Schreiben prüfen.
 - [ ] Vorschau und Korrektur im HUD anbieten. Fehlende Pflichtangaben und unklare Originalbereifung nicht erfinden. Bereits als „Bestellt“ markierte Carol-Positionen auf vorhandene Seng-Einträge prüfen.
-- [ ] Bestelldatum beim Eintragen in deutscher Ortszeit bestimmen und im HUD anzeigen. Bei Wechsel über die Frist Vorschau aktualisieren. Einen bereits bestätigten Eintrag nach einem Reload nicht auf den Folgetag verschieben.
-- [ ] `17.12.2026 11:45:59` → `Datum 17.12.2026`; `17.12.2026 11:46:00` → `Datum 18.12.2026`. Monats- und Jahreswechsel testen.
-- [ ] Fehlt das Zielblatt, Datum und manuelle Aufgabe im HUD anzeigen. Keinen Erfolg oder „+ Reifen Seng“ melden.
+
+#### Bestelltag und Kapazität
+
+- [ ] Beim Eintragen die Ortszeit in `Europe/Berlin` prüfen. Montag bis Donnerstag bis 11:45:59 das heutige Blatt wählen, ab 11:46:00 den Folgetag. Von Freitag 00:00 Uhr bis Sonntagabend unabhängig von der Uhrzeit mit Montag beginnen.
+- [ ] Pro Tagesblatt die Mengen in `D10:D` addieren, nicht die Zeilen zählen. Die angezeigte Gesamtsumme in `D8` weder mitzählen noch überschreiben.
+- [ ] Alle Reifen einer Stock-ID aus diesem Auftrag zusammenrechnen, auch bei mehreren Größen. Nur eintragen, wenn bisherige Summe plus neue Menge höchstens **78** ergibt. Bestehende Einträge nicht verschieben.
+- [ ] Reicht der Platz nicht, den gesamten Auftrag auf dem nächsten Bestelltag prüfen. Samstag und Sonntag überspringen. Bei weiteren vollen Listen wiederholen, bis Platz ist oder ein benötigtes Blatt fehlt.
+- [ ] Fehlt ein benötigtes Blatt, stoppen und Datum sowie manuelle Aufgabe im HUD anzeigen. Kein anderes Blatt suchen, keinen Erfolg oder „+ Reifen Seng“ melden.
+- [ ] Kapazität und Duplikate direkt vor dem Schreiben unter derselben Sperre erneut prüfen. Im HUD Zielblatt, Belegung vor und nach dem Eintrag und Grund für einen Datumswechsel anzeigen. Bestätigte Einträge nach einem Reload nicht erneut einplanen.
 - [ ] Ab `B10` nach dem letzten Listeneintrag anhängen. Leere, vorformatierte Dropdown-Zeilen nicht als belegt zählen. Zielzeile vor dem Schreiben prüfen, parallele Einträge absichern und Ergebnis zurücklesen.
+
+**Grenzfälle für die Abnahme:**
+
+- Donnerstag, 17.12.2026, 11:45:59 → `Datum 17.12.2026`; 11:46:00 → `Datum 18.12.2026`, sofern Platz ist.
+- Freitag, 18.12.2026, 08:00 Uhr bis Sonntagabend → `Datum 21.12.2026`. Ist Montag voll, Dienstag prüfen.
+- 76 + 2 → Liste mit 78 abschließen. 76 + 4 → alle vier auf den nächsten Bestelltag. Bei bereits 78 oder 80 Reifen nichts mehr ergänzen.
+- Zwei gleichzeitige Aufträge mit je zwei Reifen bei 76 → nur einer passt noch auf die Liste. Monats- und Jahreswechsel mitprüfen.
 
 **Spalten laut Vorlage:** B Stock-ID · C Fahrgestellnummer · D Menge · E Saison · F Größe · G Lastindex · H GW Index · I Kommentar · J Originalbereifung. **K „Angeliefert“ und bestehende Formatierungen bleiben unangetastet.**
 
