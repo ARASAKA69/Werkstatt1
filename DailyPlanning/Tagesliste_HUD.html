@@ -727,7 +727,10 @@ var state = {
   bridgeCurrentSid: "",
   bridgeStepText: "",
   carolWin: null,
-  handledEvents: {}
+  handledEvents: {},
+  pendingSheetMarks: [],
+  sheetFlushTimer: null,
+  sheetFlushInFlight: false
 };
 
 function $(id) { return document.getElementById(id); }
@@ -948,15 +951,81 @@ function dispatchJobsToBridge() {
   }
 
   setTimeout(function() {
+    if (state.bridgeBusy) return;
     var j1 = getPendingJobsList();
     if (j1.length) sendToBridge("enqueue_jobs", { jobs: j1 });
   }, 800);
   setTimeout(function() {
+    if (state.bridgeBusy) return;
     var j2 = getPendingJobsList();
     if (j2.length) sendToBridge("enqueue_jobs", { jobs: j2 });
   }, 2000);
 
   setBanner("🚀 " + jobs.length + " Stock-ID(s) aktiv — Carol stellt Spare Parts im Schnellmodus auf Herausgegeben…", "work");
+}
+
+function scheduleSheetMarkFlush(delayMs) {
+  if (state.sheetFlushInFlight) return;
+  if (state.sheetFlushTimer) return;
+  state.sheetFlushTimer = setTimeout(function() {
+    state.sheetFlushTimer = null;
+    flushPendingSheetMarks();
+  }, typeof delayMs === "number" ? delayMs : 350);
+}
+
+function flushPendingSheetMarks() {
+  if (state.sheetFlushInFlight) return;
+  if (!state.pendingSheetMarks.length) return;
+  var batch = state.pendingSheetMarks.splice(0, state.pendingSheetMarks.length);
+  var payload = batch.map(function(b) {
+    return {
+      stockId: b.stockId,
+      status: b.status,
+      message: b.message,
+      rows: b.rows,
+      targetDate: b.targetDate
+    };
+  });
+  state.sheetFlushInFlight = true;
+  google.script.run
+    .withSuccessHandler(function(res) {
+      state.sheetFlushInFlight = false;
+      var list = (res && Array.isArray(res.results)) ? res.results : [];
+      var bySidRes = {};
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].stockId) bySidRes[list[i].stockId] = list[i];
+      }
+      for (var j = 0; j < batch.length; j++) {
+        var b = batch[j];
+        var item = state.bySid[b.stockId];
+        var r = bySidRes[b.stockId];
+        if (item && b.status === "ok" && r && r.success && r.updatedRows && r.updatedRows.length) {
+          var rInfo = "Zeile " + r.updatedRows.join(", ");
+          item.stepText = b.isAlreadyHandedOut
+            ? ("✓ War bereits auf Herausgegeben, setze Spalte trotzdem auf grün (" + rInfo + ")")
+            : ("✓ Herausgegeben · Spalte F grün (" + rInfo + ")");
+          updateQueueRowDom(b.stockId);
+        }
+      }
+      if (state.pendingSheetMarks.length > 0) {
+        scheduleSheetMarkFlush(120);
+      }
+    })
+    .withFailureHandler(function(err) {
+      state.sheetFlushInFlight = false;
+      for (var j = 0; j < batch.length; j++) {
+        var b = batch[j];
+        var item = state.bySid[b.stockId];
+        if (item && b.status === "ok") {
+          item.stepText = "✓ In Carol fertig · Sheet-Fehler: " + (err.message || err);
+          updateQueueRowDom(b.stockId);
+        }
+      }
+      if (state.pendingSheetMarks.length > 0) {
+        scheduleSheetMarkFlush(350);
+      }
+    })
+    .dplMarkCarolResultsBatch(payload);
 }
 
 function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows) {
@@ -982,23 +1051,17 @@ function markSheetRowResult(stockId, status, detailMsg, eventDateStr, eventRows)
   updateQueueCounters();
   checkAllFinishedBanner();
 
-  google.script.run
-    .withSuccessHandler(function(res) {
-      if (item && status === "ok" && res && res.success && res.updatedRows && res.updatedRows.length) {
-        var rInfo = "Zeile " + res.updatedRows.join(", ");
-        item.stepText = isAlreadyHandedOut
-          ? ("✓ War bereits auf Herausgegeben, setze Spalte trotzdem auf grün (" + rInfo + ")")
-          : ("✓ Herausgegeben · Spalte F grün (" + rInfo + ")");
-        updateQueueRowDom(stockId);
-      }
-    })
-    .withFailureHandler(function(err) {
-      if (item && status === "ok") {
-        item.stepText = "✓ In Carol fertig · Sheet-Fehler: " + (err.message || err);
-        updateQueueRowDom(stockId);
-      }
-    })
-    .dplMarkCarolResult(stockId, status, detailMsg || "", rows, targetDate);
+  if (isKeep) return;
+
+  state.pendingSheetMarks.push({
+    stockId: stockId,
+    status: status,
+    message: detailMsg || "",
+    rows: rows,
+    targetDate: targetDate,
+    isAlreadyHandedOut: isAlreadyHandedOut
+  });
+  scheduleSheetMarkFlush(350);
 }
 
 function checkAllFinishedBanner() {

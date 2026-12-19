@@ -18,7 +18,25 @@ var DPL_MAP_COUNT_KEY = 'DPL_MAP_COUNT_V3';
 
 var DPL_LAST_REFRESH_KEY = 'DPL_LAST_REFRESH_V3';
 
-var DPL_MAX_CHUNK = 95000;
+var DPL_LAST_ROW_CACHE_KEY = 'DPL_LAST_STOCK_ROW_V1';
+
+var DPL_ARCHIVE_CF_GUARD_KEY = 'DPL_ARCHIVE_CF_GUARD_V1';
+
+var DPL_ARCHIVE_TABS = [
+  'Tagesliste_Archiv',
+  'Alte Fahrzeuge TAGESLISTE bis 01.07.2026',
+  'Alte Fahrzeuge LACK bis 06.08.2026',
+  'Alte Fahrzeuge DELLE bis 06.08.2026',
+  'Archiv Nachbestellungen'
+];
+
+var DPL_RETIRED_FORMULA_TABS = [
+  'Nachbestellungen'
+];
+
+var DPL_MAX_CHUNK = 85000;
+
+var DPL_MEM_MAP_ = null;
 
 var DPL_NOINFO_COLOR = '#FF9900';
 
@@ -303,15 +321,23 @@ function dplBuildMap() {
 
   if (lastRow < 1 || lastCol < 1) return {};
 
-  var sourceData = sourceSh.getRange(1, 1, lastRow, lastCol).getValues();
+  var probeRows = Math.min(lastRow, 30);
 
-  var headerIdx = dplFindSourceHeaderRow_(sourceData);
+  var probeData = sourceSh.getRange(1, 1, probeRows, lastCol).getValues();
 
-  var headerRow = headerIdx >= 0 ? sourceData[headerIdx] : null;
+  var headerIdx = dplFindSourceHeaderRow_(probeData);
+
+  var headerRow = headerIdx >= 0 ? probeData[headerIdx] : null;
 
   var cols = dplResolveSourceCols_(headerRow);
 
   var start = headerIdx >= 0 ? headerIdx + 1 : 0;
+
+  var dataRows = lastRow - start;
+
+  if (dataRows < 1) return {};
+
+  var maxColIdx = cols.stockCol;
 
   var carolCol = -1;
 
@@ -319,15 +345,21 @@ function dplBuildMap() {
 
   for (f = 0; f < cols.fields.length; f++) {
 
+    if (cols.fields[f].col > maxColIdx) maxColIdx = cols.fields[f].col;
+
     if (cols.fields[f].key === 'carol') carolCol = cols.fields[f].col;
 
   }
+
+  var readCols = Math.min(lastCol, maxColIdx + 1);
+
+  var sourceData = sourceSh.getRange(start + 1, 1, dataRows, readCols).getValues();
 
   var carolFormulas = [];
 
   if (carolCol >= 0) {
 
-    carolFormulas = sourceSh.getRange(1, carolCol + 1, lastRow, 1).getFormulas();
+    carolFormulas = sourceSh.getRange(start + 1, carolCol + 1, dataRows, 1).getFormulas();
 
   }
 
@@ -335,7 +367,7 @@ function dplBuildMap() {
 
   var i;
 
-  for (i = start; i < sourceData.length; i++) {
+  for (i = 0; i < sourceData.length; i++) {
 
     var row = sourceData[i];
 
@@ -381,37 +413,69 @@ function dplStoreMap(byNorm) {
 
   var json = JSON.stringify(byNorm);
 
-  var toPut = {};
+  var payload = json;
+
+  try {
+
+    var gz = Utilities.gzip(Utilities.newBlob(json, 'application/json'));
+
+    payload = 'GZ:' + Utilities.base64Encode(gz.getBytes());
+
+  } catch (eGz) {
+
+    payload = json;
+
+  }
 
   var count = 0;
 
+  var batch = {};
+
+  var batchKeys = 0;
+
   var pos;
 
-  for (pos = 0; pos < json.length; pos += DPL_MAX_CHUNK) {
+  for (pos = 0; pos < payload.length; pos += DPL_MAX_CHUNK) {
 
-    toPut[DPL_MAP_CHUNK_KEY + count] = json.substring(pos, pos + DPL_MAX_CHUNK);
+    batch[DPL_MAP_CHUNK_KEY + count] = payload.substring(pos, pos + DPL_MAX_CHUNK);
 
     count++;
+
+    batchKeys++;
+
+    if (batchKeys >= 8) {
+
+      cache.putAll(batch, DPL_CACHE_TTL);
+
+      batch = {};
+
+      batchKeys = 0;
+
+    }
 
   }
 
   if (count === 0) {
 
-    toPut[DPL_MAP_CHUNK_KEY + '0'] = '{}';
+    batch[DPL_MAP_CHUNK_KEY + '0'] = '{}';
 
     count = 1;
 
   }
 
-  toPut[DPL_MAP_COUNT_KEY] = String(count);
+  batch[DPL_MAP_COUNT_KEY] = String(count);
 
-  toPut[DPL_LAST_REFRESH_KEY] = String(Date.now());
+  batch[DPL_LAST_REFRESH_KEY] = String(Date.now());
 
-  cache.putAll(toPut, DPL_CACHE_TTL);
+  cache.putAll(batch, DPL_CACHE_TTL);
+
+  DPL_MEM_MAP_ = byNorm;
 
 }
 
 function dplReadMap() {
+
+  if (DPL_MEM_MAP_) return DPL_MEM_MAP_;
 
   var cache = CacheService.getScriptCache();
 
@@ -431,7 +495,7 @@ function dplReadMap() {
 
   var got = cache.getAll(keys);
 
-  var json = '';
+  var parts = [];
 
   for (i = 0; i < count; i++) {
 
@@ -439,13 +503,27 @@ function dplReadMap() {
 
     if (part == null) return null;
 
-    json += part;
+    parts.push(part);
 
   }
 
+  var payload = parts.join('');
+
   try {
 
-    return JSON.parse(json);
+    var json = payload;
+
+    if (payload.indexOf('GZ:') === 0) {
+
+      var rawBytes = Utilities.base64Decode(payload.substring(3));
+
+      json = Utilities.ungzip(Utilities.newBlob(rawBytes, 'application/x-gzip')).getDataAsString();
+
+    }
+
+    DPL_MEM_MAP_ = JSON.parse(json);
+
+    return DPL_MEM_MAP_;
 
   } catch (err) {
 
@@ -455,13 +533,29 @@ function dplReadMap() {
 
 }
 
-function dplGetMap() {
+function dplGetMap(allowBuild) {
 
   var map = dplReadMap();
 
   if (map) return map;
 
+  if (allowBuild === false) return {};
+
+  var lock = LockService.getScriptLock();
+
+  var locked = false;
+
   try {
+
+    locked = lock.tryLock(8000);
+
+    if (locked) {
+
+      map = dplReadMap();
+
+      if (map) return map;
+
+    }
 
     map = dplBuildMap();
 
@@ -475,6 +569,44 @@ function dplGetMap() {
 
     return {};
 
+  } finally {
+
+    if (locked) lock.releaseLock();
+
+  }
+
+}
+
+function dplGuardArchiveCfHourly_() {
+
+  try {
+
+    var cache = CacheService.getScriptCache();
+
+    if (cache.get(DPL_ARCHIVE_CF_GUARD_KEY) === '1') return;
+
+    cache.put(DPL_ARCHIVE_CF_GUARD_KEY, '1', 3600);
+
+    var ss = dplGetTageslisteSpreadsheet_();
+
+    var sh = ss.getSheetByName('Tagesliste_Archiv');
+
+    if (!sh) return;
+
+    var rules = sh.getConditionalFormatRules();
+
+    if (rules && rules.length > 0) {
+
+      sh.clearConditionalFormatRules();
+
+      console.log('Hourly guard cleared ' + rules.length + ' CF rules on Tagesliste_Archiv');
+
+    }
+
+  } catch (err) {
+
+    console.error('dplGuardArchiveCfHourly_: ' + err);
+
   }
 
 }
@@ -487,6 +619,28 @@ function dplRefreshCache() {
 
   console.log('Refurbishment cache refreshed: ' + Object.keys(map).length + ' entries');
 
+  dplGuardArchiveCfHourly_();
+
+}
+
+function dplRememberLastStockRow_(rowNum) {
+
+  if (!rowNum || rowNum < 2) return;
+
+  try {
+
+    var cache = CacheService.getScriptCache();
+
+    var prev = parseInt(cache.get(DPL_LAST_ROW_CACHE_KEY) || '0', 10);
+
+    if (rowNum >= prev) {
+
+      cache.put(DPL_LAST_ROW_CACHE_KEY, String(rowNum), 600);
+
+    }
+
+  } catch (e) {}
+
 }
 
 function dplFillRow(sh, row, vals, preserveExistingGreen) {
@@ -495,15 +649,19 @@ function dplFillRow(sh, row, vals, preserveExistingGreen) {
 
   var defaultColFBg = isNbX ? DPL_NACHBESTELL_BLUE_COLOR : null;
 
+  var curFBg = '';
+
   var keepGreen = false;
 
   if (preserveExistingGreen) {
 
-    var curFBg = String(sh.getRange(row, 6).getBackground() || '');
+    curFBg = String(sh.getRange(row, 6).getBackground() || '');
 
     if (dplIsGreenHex_(curFBg)) keepGreen = true;
 
   }
+
+  var wantFBg = keepGreen ? curFBg : defaultColFBg;
 
   if (vals && vals.length) {
 
@@ -513,17 +671,13 @@ function dplFillRow(sh, row, vals, preserveExistingGreen) {
 
     sh.getRange(row, 6, 1, 8).setValues([pad]);
 
-    sh.getRange(row, 5).setBackground(null);
-
-    if (!keepGreen) sh.getRange(row, 6).setBackground(defaultColFBg);
+    sh.getRange(row, 5, 1, 2).setBackgrounds([[null, wantFBg]]);
 
   } else {
 
     sh.getRange(row, 6, 1, 8).clearContent();
 
-    sh.getRange(row, 5).setBackground(DPL_NOINFO_COLOR);
-
-    if (!keepGreen) sh.getRange(row, 6).setBackground(defaultColFBg);
+    sh.getRange(row, 5, 1, 2).setBackgrounds([[DPL_NOINFO_COLOR, wantFBg]]);
 
   }
 
@@ -531,19 +685,31 @@ function dplFillRow(sh, row, vals, preserveExistingGreen) {
 
 function dplProcessSingleRowCore(ss, sheetName, row) {
 
+  var t0 = Date.now();
+
   var sh = ss.getSheetByName(sheetName);
 
   if (!sh || row < 2) return;
 
-  var input = String(sh.getRange(row, 5).getValue() || '').trim();
+  var blockTop = row >= 3 ? row - 1 : row;
+
+  var numMetaRows = row - blockTop + 1;
+
+  var afVals = sh.getRange(blockTop, 1, numMetaRows, 6).getValues();
+
+  var tRead = Date.now();
+
+  var curIdx = row - blockTop;
+
+  var input = String(afVals[curIdx][4] == null ? '' : afVals[curIdx][4]).trim();
 
   if (!input) {
 
     sh.getRange(row, 6, 1, 8).clearContent();
 
-    sh.getRange(row, 5).setBackground(null);
+    sh.getRange(row, 5, 1, 2).setBackground(null);
 
-    sh.getRange(row, 6).setBackground(null);
+    console.log('dplSingle row=' + row + ' cleared read=' + (tRead - t0) + 'ms total=' + (Date.now() - t0) + 'ms');
 
     return;
 
@@ -551,17 +717,15 @@ function dplProcessSingleRowCore(ss, sheetName, row) {
 
   if (row >= 3) {
 
-    var ac = sh.getRange(row - 1, 1, 2, 3).getValues();
+    if ((afVals[1][0] === '' || afVals[1][0] == null) && afVals[0][0] !== '' && afVals[0][0] != null) {
 
-    if ((ac[1][0] === '' || ac[1][0] == null) && ac[0][0] !== '' && ac[0][0] != null) {
-
-      sh.getRange(row, 1).setValue(ac[0][0]);
+      sh.getRange(row, 1).setValue(afVals[0][0]);
 
     }
 
-    if ((ac[1][2] === '' || ac[1][2] == null) && ac[0][2] !== '' && ac[0][2] != null) {
+    if ((afVals[1][2] === '' || afVals[1][2] == null) && afVals[0][2] !== '' && afVals[0][2] != null) {
 
-      sh.getRange(row, 3).setValue(ac[0][2]);
+      sh.getRange(row, 3).setValue(afVals[0][2]);
 
     }
 
@@ -569,17 +733,45 @@ function dplProcessSingleRowCore(ss, sheetName, row) {
 
   var norm = dplNormalizeStockId(input);
 
-  var map = dplGetMap();
+  if (dplLooksLikeStockId(norm)) dplRememberLastStockRow_(row);
+
+  var map = dplGetMap(true);
 
   var vals = map[norm];
 
-  console.log('Tagesliste row ' + row + ' stockId "' + norm + '" -> ' + (vals && vals.length ? 'FOUND, filled' : 'NOT FOUND, marked orange'));
+  var isNbX = String(afVals[curIdx][1] || '').trim().toLowerCase() === 'x';
 
-  dplFillRow(sh, row, vals, true);
+  var curFBg = String(sh.getRange(row, 6).getBackground() || '');
+
+  var wantFBg = dplIsGreenHex_(curFBg) ? curFBg : (isNbX ? DPL_NACHBESTELL_BLUE_COLOR : null);
+
+  if (vals && vals.length) {
+
+    var pad = vals.slice(0, 8);
+
+    while (pad.length < 8) pad.push('');
+
+    sh.getRange(row, 6, 1, 8).setValues([pad]);
+
+    sh.getRange(row, 5, 1, 2).setBackgrounds([[null, wantFBg]]);
+
+  } else {
+
+    sh.getRange(row, 6, 1, 8).clearContent();
+
+    sh.getRange(row, 5, 1, 2).setBackgrounds([[DPL_NOINFO_COLOR, wantFBg]]);
+
+  }
+
+  console.log('dplSingle row=' + row + ' sid=' + norm + ' found=' + !!(vals && vals.length) + ' read=' + (tRead - t0) + 'ms total=' + (Date.now() - t0) + 'ms');
 
 }
 
 function dplProcessDownwardCore(ss, sheetName, startRow) {
+
+  var t0 = Date.now();
+
+  console.log('dplDownward start row=' + startRow);
 
   var sh = ss.getSheetByName(sheetName);
 
@@ -589,31 +781,57 @@ function dplProcessDownwardCore(ss, sheetName, startRow) {
 
   if (lastRow < startRow) return;
 
-  var numRows = lastRow - startRow + 1;
-
-  var colE = sh.getRange(startRow, 5, numRows, 1).getValues();
-
   var rows = [];
+
+  var chunkRows = 250;
+
+  var curStart = startRow;
+
+  var doneColE = false;
 
   var i;
 
-  for (i = 0; i < colE.length; i++) {
+  while (curStart <= lastRow && !doneColE) {
 
-    var inputRaw = colE[i][0] != null ? String(colE[i][0]).trim() : '';
+    var take = Math.min(chunkRows, lastRow - curStart + 1);
 
-    if (!inputRaw) break;
+    var colE = sh.getRange(curStart, 5, take, 1).getValues();
 
-    rows.push({ row: startRow + i, norm: dplNormalizeStockId(inputRaw) });
+    for (i = 0; i < colE.length; i++) {
+
+      var inputRaw = colE[i][0] != null ? String(colE[i][0]).trim() : '';
+
+      if (!inputRaw) {
+
+        doneColE = true;
+
+        break;
+
+      }
+
+      rows.push({ row: curStart + i, norm: dplNormalizeStockId(inputRaw) });
+
+    }
+
+    curStart += take;
 
   }
+
+  var tReadE = Date.now();
 
   if (!rows.length) return;
 
   var lastMetaRow = rows[rows.length - 1].row;
 
+  dplRememberLastStockRow_(lastMetaRow);
+
   var blockTop = startRow >= 3 ? startRow - 1 : startRow;
 
   var acVals = sh.getRange(blockTop, 1, lastMetaRow - blockTop + 1, 3).getValues();
+
+  var aChanged = false;
+
+  var cChanged = false;
 
   for (i = 0; i < rows.length; i++) {
 
@@ -627,43 +845,57 @@ function dplProcessDownwardCore(ss, sheetName, startRow) {
 
       acVals[ai][0] = acVals[ai - 1][0];
 
+      aChanged = true;
+
     }
 
     if ((acVals[ai][2] === '' || acVals[ai][2] == null) && acVals[ai - 1][2] !== '' && acVals[ai - 1][2] != null) {
 
       acVals[ai][2] = acVals[ai - 1][2];
 
+      cChanged = true;
+
     }
 
   }
 
-  var aColumn = [];
-
-  var cColumn = [];
-
   var rr;
 
-  for (rr = startRow; rr <= lastMetaRow; rr++) {
+  if (aChanged) {
 
-    aColumn.push([acVals[rr - blockTop][0]]);
+    var aColumn = [];
 
-    cColumn.push([acVals[rr - blockTop][2]]);
+    for (rr = startRow; rr <= lastMetaRow; rr++) {
+
+      aColumn.push([acVals[rr - blockTop][0]]);
+
+    }
+
+    sh.getRange(startRow, 1, aColumn.length, 1).setValues(aColumn);
 
   }
 
-  sh.getRange(startRow, 1, aColumn.length, 1).setValues(aColumn);
+  if (cChanged) {
 
-  sh.getRange(startRow, 3, cColumn.length, 1).setValues(cColumn);
+    var cColumn = [];
+
+    for (rr = startRow; rr <= lastMetaRow; rr++) {
+
+      cColumn.push([acVals[rr - blockTop][2]]);
+
+    }
+
+    sh.getRange(startRow, 3, cColumn.length, 1).setValues(cColumn);
+
+  }
 
   var existingFBgs = sh.getRange(startRow, 6, rows.length, 1).getBackgrounds();
 
-  var map = dplGetMap();
+  var map = dplGetMap(true);
 
   var out = [];
 
-  var eBg = [];
-
-  var fBg = [];
+  var efBg = [];
 
   for (i = 0; i < rows.length; i++) {
 
@@ -673,15 +905,7 @@ function dplProcessDownwardCore(ss, sheetName, startRow) {
 
     var curFBg = existingFBgs[i] ? String(existingFBgs[i][0] || '') : '';
 
-    if (dplIsGreenHex_(curFBg)) {
-
-      fBg.push([curFBg]);
-
-    } else {
-
-      fBg.push([rowBVal === 'x' ? DPL_NACHBESTELL_BLUE_COLOR : null]);
-
-    }
+    var wantFBg = dplIsGreenHex_(curFBg) ? curFBg : (rowBVal === 'x' ? DPL_NACHBESTELL_BLUE_COLOR : null);
 
     if (vals && vals.length) {
 
@@ -691,13 +915,13 @@ function dplProcessDownwardCore(ss, sheetName, startRow) {
 
       out.push(pad);
 
-      eBg.push([null]);
+      efBg.push([null, wantFBg]);
 
     } else {
 
       out.push(['', '', '', '', '', '', '', '']);
 
-      eBg.push([DPL_NOINFO_COLOR]);
+      efBg.push([DPL_NOINFO_COLOR, wantFBg]);
 
     }
 
@@ -705,9 +929,9 @@ function dplProcessDownwardCore(ss, sheetName, startRow) {
 
   sh.getRange(startRow, 6, out.length, 8).setValues(out);
 
-  sh.getRange(startRow, 5, eBg.length, 1).setBackgrounds(eBg);
+  sh.getRange(startRow, 5, efBg.length, 2).setBackgrounds(efBg);
 
-  sh.getRange(startRow, 6, fBg.length, 1).setBackgrounds(fBg);
+  console.log('dplDownward done rows=' + rows.length + ' readE=' + (tReadE - t0) + 'ms total=' + (Date.now() - t0) + 'ms');
 
 }
 
@@ -729,7 +953,7 @@ function dplProcessDownward(ss, sheetName, startRow) {
 
   var lock = LockService.getScriptLock();
 
-  if (!lock.tryLock(30000)) return;
+  if (!lock.tryLock(10000)) return;
 
   try {
 
@@ -921,6 +1145,12 @@ function doPost(e) {
     if (action === 'clearqueue' || action === 'stopall') {
 
       return dplJsonOut_(dplClearCarolQueue());
+
+    }
+
+    if (action === 'markresultsbatch') {
+
+      return dplJsonOut_(dplMarkCarolResultsBatch(body.entries || body.results || []));
 
     }
 
@@ -1151,6 +1381,94 @@ function dplFindLastStockRow_(sh) {
 
   if (sheetLast < 2) return 0;
 
+  var cache = CacheService.getScriptCache();
+
+  var hintStr = '';
+
+  try {
+
+    hintStr = cache.get(DPL_LAST_ROW_CACHE_KEY) || '';
+
+  } catch (e0) {}
+
+  var hint = parseInt(hintStr, 10);
+
+  if (hint >= 2 && hint <= sheetLast) {
+
+    var winStart = Math.max(2, hint - 50);
+
+    var winEnd = Math.min(sheetLast, hint + 400);
+
+    var winVals = sh.getRange(winStart, 5, winEnd - winStart + 1, 1).getValues();
+
+    var foundInWin = 0;
+
+    for (var w = winVals.length - 1; w >= 0; w--) {
+
+      var wv = winVals[w][0];
+
+      if (wv !== '' && wv !== null && dplLooksLikeStockId(wv)) {
+
+        foundInWin = winStart + w;
+
+        break;
+
+      }
+
+    }
+
+    if (foundInWin > 0) {
+
+      while (foundInWin >= winEnd - 5 && winEnd < sheetLast) {
+
+        var nextStart = winEnd + 1;
+
+        var nextEnd = Math.min(sheetLast, nextStart + 400);
+
+        var nextVals = sh.getRange(nextStart, 5, nextEnd - nextStart + 1, 1).getValues();
+
+        var foundNext = 0;
+
+        for (var nw = nextVals.length - 1; nw >= 0; nw--) {
+
+          var nwv = nextVals[nw][0];
+
+          if (nwv !== '' && nwv !== null && dplLooksLikeStockId(nwv)) {
+
+            foundNext = nextStart + nw;
+
+            break;
+
+          }
+
+        }
+
+        winEnd = nextEnd;
+
+        if (foundNext > 0) {
+
+          foundInWin = foundNext;
+
+        } else {
+
+          break;
+
+        }
+
+      }
+
+      try {
+
+        cache.put(DPL_LAST_ROW_CACHE_KEY, String(foundInWin), 600);
+
+      } catch (e1) {}
+
+      return foundInWin;
+
+    }
+
+  }
+
   var tailSize = Math.min(sheetLast - 1, 450);
 
   var tailStart = sheetLast - tailSize + 1;
@@ -1163,25 +1481,51 @@ function dplFindLastStockRow_(sh) {
 
     if (tv !== '' && tv !== null && dplLooksLikeStockId(tv)) {
 
-      return tailStart + t;
+      var resTail = tailStart + t;
+
+      try {
+
+        cache.put(DPL_LAST_ROW_CACHE_KEY, String(resTail), 600);
+
+      } catch (e2) {}
+
+      return resTail;
 
     }
 
   }
 
-  if (tailStart <= 2) return 0;
+  var cursorEnd = tailStart - 1;
 
-  var colE = sh.getRange(2, 5, tailStart - 2, 1).getValues();
+  var chunkSize = 2500;
 
-  for (var i = colE.length - 1; i >= 0; i--) {
+  while (cursorEnd >= 2) {
 
-    var v = colE[i][0];
+    var cursorStart = Math.max(2, cursorEnd - chunkSize + 1);
 
-    if (v !== '' && v !== null && dplLooksLikeStockId(v)) {
+    var colE = sh.getRange(cursorStart, 5, cursorEnd - cursorStart + 1, 1).getValues();
 
-      return i + 2;
+    for (var i = colE.length - 1; i >= 0; i--) {
+
+      var v = colE[i][0];
+
+      if (v !== '' && v !== null && dplLooksLikeStockId(v)) {
+
+        var resChunk = cursorStart + i;
+
+        try {
+
+          cache.put(DPL_LAST_ROW_CACHE_KEY, String(resChunk), 600);
+
+        } catch (e3) {}
+
+        return resChunk;
+
+      }
 
     }
+
+    cursorEnd = cursorStart - 1;
 
   }
 
@@ -1266,7 +1610,8 @@ function dplScanRecentTageslisteRows_(sh, windowRows) {
       stockId: sid,
       carolUrl: urlCell,
       model: modelCell,
-      isGreen: isGreen
+      isGreen: isGreen,
+      bgF: bgCell
     });
 
   }
@@ -1430,6 +1775,8 @@ function dplPrepareCarolBatch(rawInput) {
 
     var items = [];
 
+    var pendingFillByRow = {};
+
     var batchId = 'TL_' + Date.now();
 
     for (var k = 0; k < stockIds.length; k++) {
@@ -1500,11 +1847,23 @@ function dplPrepareCarolBatch(rawInput) {
 
         mapModel = (mapVals && mapVals[1]) ? String(mapVals[1]).trim() : '';
 
-        if (rowNumbers.length > 0 && mapVals && mapVals.length) {
+        if (chosenRows.length > 0 && mapVals && mapVals.length) {
 
-          for (var rIdx = 0; rIdx < rowNumbers.length; rIdx++) {
+          for (var rIdx = 0; rIdx < chosenRows.length; rIdx++) {
 
-            dplFillRow(sh, rowNumbers[rIdx], mapVals, true);
+            var fRow = chosenRows[rIdx];
+
+            if (!pendingFillByRow[fRow.row]) {
+
+              pendingFillByRow[fRow.row] = {
+                row: fRow.row,
+                vals: mapVals,
+                isNb: fRow.isNb,
+                isGreen: fRow.isGreen,
+                bgF: fRow.bgF || ''
+              };
+
+            }
 
           }
 
@@ -1535,6 +1894,58 @@ function dplPrepareCarolBatch(rawInput) {
 
     }
 
+    var fillRows = Object.keys(pendingFillByRow).map(function(rk) { return pendingFillByRow[rk]; });
+
+    if (fillRows.length > 0) {
+
+      fillRows.sort(function(a, b) { return a.row - b.row; });
+
+      var runStartIdx = 0;
+
+      while (runStartIdx < fillRows.length) {
+
+        var runEndIdx = runStartIdx;
+
+        while (runEndIdx + 1 < fillRows.length && fillRows[runEndIdx + 1].row === fillRows[runEndIdx].row + 1) {
+
+          runEndIdx++;
+
+        }
+
+        var runLen = runEndIdx - runStartIdx + 1;
+
+        var startR = fillRows[runStartIdx].row;
+
+        var outVals = [];
+
+        var outBgs = [];
+
+        for (var rf = runStartIdx; rf <= runEndIdx; rf++) {
+
+          var itemFill = fillRows[rf];
+
+          var padFill = itemFill.vals.slice(0, 8);
+
+          while (padFill.length < 8) padFill.push('');
+
+          outVals.push(padFill);
+
+          var wantF = itemFill.isGreen ? itemFill.bgF : (itemFill.isNb ? DPL_NACHBESTELL_BLUE_COLOR : null);
+
+          outBgs.push([null, wantF]);
+
+        }
+
+        sh.getRange(startR, 6, runLen, 8).setValues(outVals);
+
+        sh.getRange(startR, 5, runLen, 2).setBackgrounds(outBgs);
+
+        runStartIdx = runEndIdx + 1;
+
+      }
+
+    }
+
     return {
       success: true,
       batchId: batchId,
@@ -1554,113 +1965,250 @@ function dplPrepareCarolBatch(rawInput) {
 
 }
 
-function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateInput) {
+function dplResolveTargetRowsFromScan_(scan, sid, wantDate) {
 
-  try {
+  var matchedRows = {};
 
-    var sid = dplNormalizeStockId(stockId);
+  var rowList = [];
 
-    if (!sid) return { success: false, message: 'Keine Stock-ID' };
+  var candidates = [];
 
-    var mode = String(status || 'ok').toLowerCase();
+  for (var i = 0; i < scan.rows.length; i++) {
 
-    var isKeep = mode === 'keep' || mode === 'skip';
+    var rEntry = scan.rows[i];
 
-    var isOk = mode === 'ok' || mode === 'done';
+    if (rEntry.stockId !== sid) continue;
 
-    if (isKeep) {
+    if (!rEntry.isCurrentOrNextDay) continue;
 
-      return {
-        success: true,
-        stockId: sid,
-        status: 'keep',
-        updatedRows: [],
-        message: String(detailMsg || '')
-      };
+    if (wantDate && rEntry.dateStr !== wantDate) continue;
+
+    candidates.push(rEntry);
+
+  }
+
+  if (candidates.length === 0) {
+
+    for (var fb = 0; fb < scan.rows.length; fb++) {
+
+      if (scan.rows[fb].stockId === sid) {
+
+        candidates.push(scan.rows[fb]);
+
+      }
 
     }
 
-    var wantDate = dplFormatDateCell_(targetDateInput);
+  }
+
+  if (candidates.length > 0) {
+
+    var ungreen = candidates.filter(function(c) { return !c.isGreen; });
+
+    var usePool = ungreen.length > 0 ? ungreen : candidates;
+
+    var newestDay = usePool[usePool.length - 1].dateStr;
+
+    for (var u = 0; u < usePool.length; u++) {
+
+      if (usePool[u].dateStr === newestDay && !matchedRows[usePool[u].row]) {
+
+        matchedRows[usePool[u].row] = true;
+
+        rowList.push(usePool[u].row);
+
+      }
+
+    }
+
+  }
+
+  return rowList;
+
+}
+
+function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateInput) {
+
+  var batchRes = dplMarkCarolResultsBatch([{
+    stockId: stockId,
+    status: status,
+    message: detailMsg,
+    rows: targetRows,
+    targetDate: targetDateInput
+  }]);
+
+  if (batchRes && batchRes.results && batchRes.results.length) {
+
+    return batchRes.results[0];
+
+  }
+
+  return {
+    success: false,
+    stockId: stockId,
+    message: (batchRes && batchRes.message) || 'Fehler beim Markieren'
+  };
+
+}
+
+function dplMarkCarolResultsBatch(entries) {
+
+  try {
+
+    if (!Array.isArray(entries) || entries.length === 0) {
+
+      return { success: true, results: [] };
+
+    }
+
+    var results = [];
+
+    var actionable = [];
+
+    var needsSheet = false;
+
+    for (var i = 0; i < entries.length; i++) {
+
+      var ent = entries[i] || {};
+
+      var sid = dplNormalizeStockId(ent.stockId || ent.sid || '');
+
+      if (!sid) {
+
+        results.push({ success: false, stockId: '', message: 'Keine Stock-ID' });
+
+        continue;
+
+      }
+
+      var mode = String(ent.status || 'ok').toLowerCase();
+
+      var isKeep = mode === 'keep' || mode === 'skip';
+
+      var isOk = mode === 'ok' || mode === 'done';
+
+      var msg = String(ent.message || ent.detailMsg || '');
+
+      if (isKeep) {
+
+        results.push({
+          success: true,
+          stockId: sid,
+          status: 'keep',
+          updatedRows: [],
+          message: msg
+        });
+
+        continue;
+
+      }
+
+      var matchedRows = {};
+
+      var rowList = [];
+
+      var rawRows = ent.rows;
+
+      if (Array.isArray(rawRows) && rawRows.length > 0) {
+
+        for (var t = 0; t < rawRows.length; t++) {
+
+          var tr = parseInt(rawRows[t], 10);
+
+          if (tr >= 2 && !matchedRows[tr]) {
+
+            matchedRows[tr] = true;
+
+            rowList.push(tr);
+
+          }
+
+        }
+
+      }
+
+      var resObj = {
+        success: true,
+        stockId: sid,
+        dateStr: dplFormatDateCell_(ent.targetDate || ent.dateStr || ''),
+        status: isOk ? 'done' : 'error',
+        updatedRows: rowList,
+        message: msg
+      };
+
+      results.push(resObj);
+
+      actionable.push({
+        sid: sid,
+        isOk: isOk,
+        wantDate: resObj.dateStr,
+        rowList: rowList,
+        resObj: resObj
+      });
+
+      needsSheet = true;
+
+    }
+
+    if (!needsSheet) {
+
+      return { success: true, results: results };
+
+    }
 
     var ss = dplGetTageslisteSpreadsheet_();
 
     var sh = dplGetTageslisteSheet_(ss);
 
-    if (!sh) return { success: false, message: 'Tab "Tagesliste" nicht gefunden' };
+    if (!sh) {
 
-    var matchedRows = {};
-
-    var rowList = [];
-
-    if (Array.isArray(targetRows) && targetRows.length > 0) {
-
-      for (var t = 0; t < targetRows.length; t++) {
-
-        var tr = parseInt(targetRows[t], 10);
-
-        if (tr >= 2 && !matchedRows[tr]) {
-
-          matchedRows[tr] = true;
-
-          rowList.push(tr);
-
-        }
-
-      }
+      return { success: false, message: 'Tab "Tagesliste" nicht gefunden', results: [] };
 
     }
 
-    if (rowList.length === 0) {
+    var scan = null;
 
-      var scan = dplScanRecentTageslisteRows_(sh, 800);
+    var greenSeen = {};
 
-      var candidates = [];
+    var greenA1 = [];
 
-      for (var i = 0; i < scan.rows.length; i++) {
+    var errorRows = [];
 
-        var rEntry = scan.rows[i];
+    var errSeen = {};
 
-        if (rEntry.stockId !== sid) continue;
+    for (var a = 0; a < actionable.length; a++) {
 
-        if (!rEntry.isCurrentOrNextDay) continue;
+      var act = actionable[a];
 
-        if (wantDate && rEntry.dateStr !== wantDate) continue;
+      if (act.rowList.length === 0) {
 
-        candidates.push(rEntry);
+        if (!scan) scan = dplScanRecentTageslisteRows_(sh, 800);
+
+        act.rowList = dplResolveTargetRowsFromScan_(scan, act.sid, act.wantDate);
+
+        act.resObj.updatedRows = act.rowList;
 
       }
 
-      if (candidates.length === 0) {
+      for (var r = 0; r < act.rowList.length; r++) {
 
-        for (var fb = 0; fb < scan.rows.length; fb++) {
+        var rn = act.rowList[r];
 
-          if (scan.rows[fb].stockId === sid) {
+        if (act.isOk) {
 
-            candidates.push(scan.rows[fb]);
+          if (!greenSeen[rn]) {
+
+            greenSeen[rn] = true;
+
+            greenA1.push('F' + rn);
 
           }
 
-        }
+        } else if (!errSeen[rn]) {
 
-      }
+          errSeen[rn] = true;
 
-      if (candidates.length > 0) {
-
-        var ungreen = candidates.filter(function(c) { return !c.isGreen; });
-
-        var usePool = ungreen.length > 0 ? ungreen : candidates;
-
-        var newestDay = usePool[usePool.length - 1].dateStr;
-
-        for (var u = 0; u < usePool.length; u++) {
-
-          if (usePool[u].dateStr === newestDay && !matchedRows[usePool[u].row]) {
-
-            matchedRows[usePool[u].row] = true;
-
-            rowList.push(usePool[u].row);
-
-          }
+          errorRows.push(rn);
 
         }
 
@@ -1668,47 +2216,40 @@ function dplMarkCarolResult(stockId, status, detailMsg, targetRows, targetDateIn
 
     }
 
-    dplEnsureColFUnblockedFromConditionalFormat_(sh);
+    if (greenA1.length > 0 || errorRows.length > 0) {
 
-    for (var r = 0; r < rowList.length; r++) {
-
-      var rowNumTarget = rowList[r];
-
-      if (isOk) {
-
-        sh.getRange(rowNumTarget, 6).setBackground(DPL_CAROL_GREEN_COLOR);
-
-      } else {
-
-        var curBg = String(sh.getRange(rowNumTarget, 6).getBackground() || '');
-
-        if (dplIsGreenHex_(curBg)) continue;
-
-        var hasX = String(sh.getRange(rowNumTarget, 2).getValue() || '').trim().toLowerCase() === 'x';
-
-        sh.getRange(rowNumTarget, 6).setBackground(hasX ? DPL_NACHBESTELL_BLUE_COLOR : null);
-
-      }
+      dplEnsureColFUnblockedFromConditionalFormat_(sh);
 
     }
 
-    SpreadsheetApp.flush();
+    if (greenA1.length > 0) {
 
-    return {
-      success: true,
-      stockId: sid,
-      dateStr: wantDate,
-      status: isOk ? 'done' : 'error',
-      updatedRows: rowList,
-      message: String(detailMsg || '')
-    };
+      sh.getRangeList(greenA1).setBackground(DPL_CAROL_GREEN_COLOR);
+
+    }
+
+    for (var eIdx = 0; eIdx < errorRows.length; eIdx++) {
+
+      var er = errorRows[eIdx];
+
+      var curBg = String(sh.getRange(er, 6).getBackground() || '');
+
+      if (dplIsGreenHex_(curBg)) continue;
+
+      var hasX = String(sh.getRange(er, 2).getValue() || '').trim().toLowerCase() === 'x';
+
+      sh.getRange(er, 6).setBackground(hasX ? DPL_NACHBESTELL_BLUE_COLOR : null);
+
+    }
+
+    return { success: true, results: results };
 
   } catch (err) {
 
     return {
       success: false,
-      stockId: stockId,
-      message: String(err.message || err)
+      message: String(err.message || err),
+      results: []
     };
 
   }
@@ -1827,49 +2368,139 @@ function onOpen() {
 
 }
 
-function onEdit(e) {
+function dplIsDuplicateEdit_(row, col, numRows, numCols, val) {
 
-  if (!e || !e.range) return;
+  try {
 
-  var sheet = e.range.getSheet();
+    var cache = CacheService.getScriptCache();
 
-  if (sheet.getName() !== DPL_TAGESLISTE_SHEET) return;
+    var vPart = val === undefined || val === null ? '' : String(val).trim().slice(0, 40);
 
-  var row = e.range.getRow();
+    var key = 'DPL_ED_' + row + '_' + col + '_' + numRows + '_' + numCols + '_' + vPart;
 
-  var col = e.range.getColumn();
+    var lock = LockService.getDocumentLock();
 
-  var numCols = e.range.getNumColumns ? e.range.getNumColumns() : 1;
+    var locked = lock ? lock.tryLock(250) : false;
 
-  var numRows = e.range.getNumRows ? e.range.getNumRows() : 1;
+    try {
 
-  if (row >= 2 && col <= 2 && (col + numCols - 1) >= 2) {
+      if (cache.get(key) === '1') return true;
 
-    dplEnsureColFUnblockedFromConditionalFormat_(sheet);
+      cache.put(key, '1', 2);
 
-    for (var rOff = 0; rOff < numRows; rOff++) {
+      return false;
 
-      var targetR = row + rOff;
+    } finally {
 
-      var bVal = String(sheet.getRange(targetR, 2).getValue() || '').trim().toLowerCase();
+      if (locked) lock.releaseLock();
 
-      var curFBg = String(sheet.getRange(targetR, 6).getBackground() || '').toLowerCase();
+    }
 
-      if (bVal === 'x' && !dplIsGreenHex_(curFBg)) {
+  } catch (err) {
 
-        sheet.getRange(targetR, 6).setBackground(DPL_NACHBESTELL_BLUE_COLOR);
+    return false;
 
-      } else if (bVal !== 'x' && curFBg === DPL_NACHBESTELL_BLUE_COLOR) {
+  }
 
-        sheet.getRange(targetR, 6).setBackground(null);
+}
+
+function dplCleanupLegacyEditTriggers_(e) {
+
+  try {
+
+    if (!e || e.authMode !== ScriptApp.AuthMode.FULL) return;
+
+    var triggers = ScriptApp.getProjectTriggers();
+
+    for (var i = 0; i < triggers.length; i++) {
+
+      var fn = triggers[i].getHandlerFunction();
+
+      if (fn === 'onEdit' || fn === 'dplOnEdit') {
+
+        ScriptApp.deleteTrigger(triggers[i]);
 
       }
 
     }
 
+  } catch (err) {}
+
+}
+
+function dplEditHandlerV2(e) {
+
+  if (!e || !e.range) return;
+
+  var row = e.range.getRow();
+
+  if (row < 2) return;
+
+  var col = e.range.getColumn();
+
+  var numCols = e.range.getNumColumns ? e.range.getNumColumns() : 1;
+
+  var endCol = col + numCols - 1;
+
+  var touchesColB = col <= 2 && endCol >= 2;
+
+  var touchesColE = col <= 5 && endCol >= 5;
+
+  if (!touchesColB && !touchesColE) return;
+
+  var sheet = e.range.getSheet();
+
+  if (sheet.getName() !== DPL_TAGESLISTE_SHEET) return;
+
+  var numRows = e.range.getNumRows ? e.range.getNumRows() : 1;
+
+  if (dplIsDuplicateEdit_(row, col, numRows, numCols, e.value)) return;
+
+  if (touchesColB) {
+
+    var bVals = sheet.getRange(row, 2, numRows, 1).getValues();
+
+    var fBgs = sheet.getRange(row, 6, numRows, 1).getBackgrounds();
+
+    var bgChanged = false;
+
+    for (var rOff = 0; rOff < numRows; rOff++) {
+
+      var bVal = String(bVals[rOff][0] || '').trim().toLowerCase();
+
+      var curFBg = String(fBgs[rOff][0] || '').toLowerCase();
+
+      if (bVal === 'x' && !dplIsGreenHex_(curFBg)) {
+
+        if (curFBg !== DPL_NACHBESTELL_BLUE_COLOR) {
+
+          fBgs[rOff][0] = DPL_NACHBESTELL_BLUE_COLOR;
+
+          bgChanged = true;
+
+        }
+
+      } else if (bVal !== 'x' && curFBg === DPL_NACHBESTELL_BLUE_COLOR) {
+
+        fBgs[rOff][0] = null;
+
+        bgChanged = true;
+
+      }
+
+    }
+
+    if (bgChanged) {
+
+      dplEnsureColFUnblockedFromConditionalFormat_(sheet);
+
+      sheet.getRange(row, 6, numRows, 1).setBackgrounds(fBgs);
+
+    }
+
   }
 
-  if (row < 2 || col > 5 || (col + numCols - 1) < 5) return;
+  if (!touchesColE) return;
 
   if (numRows > 1) {
 
@@ -1879,21 +2510,25 @@ function onEdit(e) {
 
   }
 
-  console.log('onEdit fired for Tagesliste!E' + row);
-
   dplProcessSingleRow(e.source, DPL_TAGESLISTE_SHEET, row);
+
+}
+
+function onEdit(e) {
+
+  dplCleanupLegacyEditTriggers_(e);
 
 }
 
 function dplOnEdit(e) {
 
-  onEdit(e);
+  dplCleanupLegacyEditTriggers_(e);
 
 }
 
 function dplInstallTrigger() {
 
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = dplGetTageslisteSpreadsheet_();
 
   var triggers = ScriptApp.getProjectTriggers();
 
@@ -1903,7 +2538,7 @@ function dplInstallTrigger() {
 
     var fn = triggers[i].getHandlerFunction();
 
-    if (fn === 'dplOnEdit' || fn === 'dplRefreshCache' || fn === 'onEdit') {
+    if (fn === 'dplOnEdit' || fn === 'dplRefreshCache' || fn === 'onEdit' || fn === 'dplEditHandlerV2' || fn === 'dplDailyArchiveCleanup') {
 
       ScriptApp.deleteTrigger(triggers[i]);
 
@@ -1911,11 +2546,675 @@ function dplInstallTrigger() {
 
   }
 
+  ScriptApp.newTrigger('dplEditHandlerV2')
+    .forSpreadsheet(ss)
+    .onEdit()
+    .create();
+
   ScriptApp.newTrigger('dplRefreshCache')
     .timeBased()
     .everyMinutes(DPL_REFRESH_MINUTES)
     .create();
 
+  ScriptApp.newTrigger('dplDailyArchiveCleanup')
+    .timeBased()
+    .everyDays(1)
+    .atHour(23)
+    .inTimezone('Europe/Berlin')
+    .create();
+
   dplRefreshCache();
+
+}
+
+function dplFreezeHeavyFormulasOnSheet_(sh, heavyRe, hyperlinkRe) {
+
+  var frozen = 0;
+
+  var lastR = sh.getLastRow();
+
+  var lastC = sh.getLastColumn();
+
+  if (lastR < 1 || lastC < 1) return 0;
+
+  var step = 4000;
+
+  for (var r0 = 1; r0 <= lastR; r0 += step) {
+
+    var take = Math.min(step, lastR - r0 + 1);
+
+    var fGrid = sh.getRange(r0, 1, take, lastC).getFormulas();
+
+    var dirtyCols = {};
+
+    var hasDirty = false;
+
+    var r;
+
+    var c;
+
+    for (r = 0; r < fGrid.length; r++) {
+
+      var fRow = fGrid[r];
+
+      for (c = 0; c < fRow.length; c++) {
+
+        var fStr = fRow[c];
+
+        if (fStr && !hyperlinkRe.test(fStr) && heavyRe.test(fStr)) {
+
+          dirtyCols[c] = true;
+
+          hasDirty = true;
+
+        }
+
+      }
+
+    }
+
+    if (!hasDirty) continue;
+
+    var vGrid = sh.getRange(r0, 1, take, lastC).getValues();
+
+    var colKeys = Object.keys(dirtyCols);
+
+    for (var ck = 0; ck < colKeys.length; ck++) {
+
+      var colIdx = parseInt(colKeys[ck], 10);
+
+      var colOut = [];
+
+      for (r = 0; r < fGrid.length; r++) {
+
+        var cellF = fGrid[r][colIdx];
+
+        if (cellF && !hyperlinkRe.test(cellF) && heavyRe.test(cellF)) {
+
+          colOut.push([vGrid[r][colIdx]]);
+
+          frozen++;
+
+        } else if (cellF) {
+
+          colOut.push([cellF]);
+
+        } else {
+
+          colOut.push([vGrid[r][colIdx]]);
+
+        }
+
+      }
+
+      sh.getRange(r0, colIdx + 1, take, 1).setValues(colOut);
+
+    }
+
+  }
+
+  return frozen;
+
+}
+
+function dplFreezeResolvedColCLinks_(sh) {
+
+  var lastR = sh.getLastRow();
+
+  if (lastR < 2) return 0;
+
+  var rng = sh.getRange(2, 3, lastR - 1, 1);
+
+  var formulas = rng.getFormulas();
+
+  var values = rng.getValues();
+
+  var frozen = 0;
+
+  var out = [];
+
+  for (var r = 0; r < formulas.length; r++) {
+
+    var f = formulas[r][0];
+
+    var v = values[r][0];
+
+    if (f && /\bVLOOKUP\s*\(/i.test(f) && /^https?:\/\//i.test(String(v == null ? '' : v).trim())) {
+
+      out.push([String(v).trim()]);
+
+      frozen++;
+
+    } else if (f) {
+
+      out.push([f]);
+
+    } else {
+
+      out.push([v]);
+
+    }
+
+  }
+
+  if (frozen > 0) {
+
+    rng.setValues(out);
+
+  }
+
+  return frozen;
+
+}
+
+function dplFreezeStampedNowColJ_(sh) {
+
+  var lastR = sh.getLastRow();
+
+  if (lastR < 2) return 0;
+
+  var frozen = 0;
+
+  var step = 5000;
+
+  for (var r0 = 2; r0 <= lastR; r0 += step) {
+
+    var take = Math.min(step, lastR - r0 + 1);
+
+    var rng = sh.getRange(r0, 10, take, 1);
+
+    var formulas = rng.getFormulas();
+
+    var hasNow = false;
+
+    var r;
+
+    for (r = 0; r < formulas.length; r++) {
+
+      if (formulas[r][0] && /\bNOW\s*\(/i.test(formulas[r][0])) {
+
+        hasNow = true;
+
+        break;
+
+      }
+
+    }
+
+    if (!hasNow) continue;
+
+    var values = rng.getValues();
+
+    var chunkFrozen = 0;
+
+    var out = [];
+
+    for (r = 0; r < formulas.length; r++) {
+
+      var f = formulas[r][0];
+
+      var v = values[r][0];
+
+      var isStamped = false;
+
+      if (v instanceof Date || Object.prototype.toString.call(v) === '[object Date]') {
+
+        isStamped = !isNaN(v.getTime());
+
+      } else if (typeof v === 'number' && !isNaN(v) && v > 0) {
+
+        isStamped = true;
+
+      } else if (typeof v === 'string') {
+
+        var vs = v.trim();
+
+        isStamped = !!vs && vs.charAt(0) !== '#';
+
+      }
+
+      if (f && /\bNOW\s*\(/i.test(f) && isStamped) {
+
+        out.push([v]);
+
+        chunkFrozen++;
+
+      } else if (f) {
+
+        out.push([f]);
+
+      } else {
+
+        out.push([v]);
+
+      }
+
+    }
+
+    if (chunkFrozen > 0) {
+
+      rng.setValues(out);
+
+      frozen += chunkFrozen;
+
+    }
+
+  }
+
+  return frozen;
+
+}
+
+function dplFixTageslisteBrokenCf_(ss) {
+
+  var sh = dplGetTageslisteSheet_(ss);
+
+  if (!sh) return 0;
+
+  var rules = sh.getConditionalFormatRules();
+
+  if (!rules || !rules.length) return 0;
+
+  var fixed = 0;
+
+  var nextRules = [];
+
+  for (var i = 0; i < rules.length; i++) {
+
+    var rule = rules[i];
+
+    var bc = rule.getBooleanCondition();
+
+    if (bc && String(bc.getCriteriaType()) === 'CUSTOM_FORMULA') {
+
+      var vals = bc.getCriteriaValues();
+
+      var f = vals && vals.length ? String(vals[0] || '') : '';
+
+      var m = f.match(/^=\s*N(\d+)\s*:\s*N\d+\s*=\s*TRUE\s*$/i);
+
+      if (m) {
+
+        nextRules.push(rule.copy().whenFormulaSatisfied('=N' + m[1] + '=TRUE').build());
+
+        fixed++;
+
+        continue;
+
+      }
+
+    }
+
+    nextRules.push(rule);
+
+  }
+
+  if (fixed > 0) {
+
+    sh.setConditionalFormatRules(nextRules);
+
+  }
+
+  return fixed;
+
+}
+
+function dplDailyArchiveCleanup() {
+
+  var tStart = Date.now();
+
+  var ss = dplGetTageslisteSpreadsheet_();
+
+  var heavyRe = /\b(IMPORTRANGE|IMPORTXML|IMPORTHTML|IMPORTDATA|GOOGLEFINANCE|INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|QUERY|FILTER|COUNTIFS|COUNTIF|VLOOKUP|HLOOKUP|XLOOKUP|SUMIFS|SUMIF|ARRAYFORMULA|INDEX|MATCH)\s*\(/i;
+
+  var hyperlinkRe = /^=\s*HYPERLINK\s*\(/i;
+
+  var totalCfCleared = 0;
+
+  var totalFrozen = 0;
+
+  var t;
+
+  for (t = 0; t < DPL_ARCHIVE_TABS.length; t++) {
+
+    var tabName = DPL_ARCHIVE_TABS[t];
+
+    var tTab = Date.now();
+
+    try {
+
+      var sh = ss.getSheetByName(tabName);
+
+      if (!sh) continue;
+
+      var cfCleared = 0;
+
+      try {
+
+        var rules = sh.getConditionalFormatRules();
+
+        cfCleared = rules ? rules.length : 0;
+
+        if (cfCleared > 0) {
+
+          sh.clearConditionalFormatRules();
+
+        }
+
+      } catch (eCf) {}
+
+      totalCfCleared += cfCleared;
+
+      var frozen = dplFreezeHeavyFormulasOnSheet_(sh, heavyRe, hyperlinkRe);
+
+      totalFrozen += frozen;
+
+      console.log('ARCHIVE CLEAN [' + tabName + '] cfCleared=' + cfCleared + ' formulasFrozen=' + frozen + ' (' + (Date.now() - tTab) + 'ms)');
+
+    } catch (err) {
+
+      console.error('ARCHIVE CLEAN ERR [' + tabName + ']: ' + err);
+
+    }
+
+  }
+
+  for (t = 0; t < DPL_RETIRED_FORMULA_TABS.length; t++) {
+
+    var retName = DPL_RETIRED_FORMULA_TABS[t];
+
+    var tRet = Date.now();
+
+    try {
+
+      var shRet = ss.getSheetByName(retName);
+
+      if (!shRet) continue;
+
+      var retFrozen = dplFreezeHeavyFormulasOnSheet_(shRet, heavyRe, hyperlinkRe);
+
+      totalFrozen += retFrozen;
+
+      console.log('RETIRED CLEAN [' + retName + '] formulasFrozen=' + retFrozen + ' (' + (Date.now() - tRet) + 'ms)');
+
+    } catch (errRet) {
+
+      console.error('RETIRED CLEAN ERR [' + retName + ']: ' + errRet);
+
+    }
+
+  }
+
+  try {
+
+    var shClaim = ss.getSheetByName('Claim Repair');
+
+    if (shClaim) {
+
+      var tCl = Date.now();
+
+      var clFrozen = dplFreezeResolvedColCLinks_(shClaim);
+
+      totalFrozen += clFrozen;
+
+      console.log('RESOLVED LINKS CLEAN [Claim Repair] formulasFrozen=' + clFrozen + ' (' + (Date.now() - tCl) + 'ms)');
+
+    }
+
+  } catch (errCl) {
+
+    console.error('CLAIM CLEAN ERR: ' + errCl);
+
+  }
+
+  try {
+
+    var shTrack = ss.getSheetByName('Stock ID extern Tracking');
+
+    if (shTrack) {
+
+      var tTr = Date.now();
+
+      var trFrozen = dplFreezeStampedNowColJ_(shTrack);
+
+      totalFrozen += trFrozen;
+
+      console.log('STAMPED NOW CLEAN [Stock ID extern Tracking] formulasFrozen=' + trFrozen + ' (' + (Date.now() - tTr) + 'ms)');
+
+    }
+
+  } catch (errTr) {
+
+    console.error('TRACK CLEAN ERR: ' + errTr);
+
+  }
+
+  try {
+
+    var cfFixed = dplFixTageslisteBrokenCf_(ss);
+
+    if (cfFixed > 0) {
+
+      console.log('TAGESLISTE CF FIXED: ' + cfFixed + ' rule(s)');
+
+    }
+
+  } catch (errCfFix) {
+
+    console.error('TAGESLISTE CF FIX ERR: ' + errCfFix);
+
+  }
+
+  console.log('ARCHIVE CLEAN DONE totalCfCleared=' + totalCfCleared + ' totalFormulasFrozen=' + totalFrozen + ' (' + (Date.now() - tStart) + 'ms)');
+
+}
+
+function dplCleanArchiveCF() {
+
+  dplDailyArchiveCleanup();
+
+}
+
+function dplAuditSheet() {
+
+  var tStart = Date.now();
+
+  var ss = dplGetTageslisteSpreadsheet_();
+
+  console.log('AUDIT FILE: ' + ss.getName() + ' (' + ss.getId() + ')');
+
+  try {
+
+    console.log('AUDIT RECALC: ' + String(ss.getRecalculationInterval()) + ' | iterative=' + ss.isIterativeCalculationEnabled());
+
+  } catch (eRec) {
+
+    console.log('AUDIT RECALC ERR: ' + eRec);
+
+  }
+
+  var sheets = ss.getSheets();
+
+  var totalCells = 0;
+
+  var sIdx;
+
+  console.log('AUDIT TABS COUNT: ' + sheets.length);
+
+  for (sIdx = 0; sIdx < sheets.length; sIdx++) {
+
+    var sh = sheets[sIdx];
+
+    var maxR = sh.getMaxRows();
+
+    var maxC = sh.getMaxColumns();
+
+    var lastR = sh.getLastRow();
+
+    var lastC = sh.getLastColumn();
+
+    var cells = maxR * maxC;
+
+    totalCells += cells;
+
+    console.log('TAB #' + (sIdx + 1) + ' [' + sh.getName() + '] hidden=' + sh.isSheetHidden() + ' max=' + maxR + 'x' + maxC + ' (' + cells + ' cells) last=' + lastR + 'x' + lastC);
+
+  }
+
+  console.log('AUDIT TOTAL ALLOCATED CELLS: ' + totalCells + ' (' + (Date.now() - tStart) + 'ms)');
+
+  for (sIdx = 0; sIdx < sheets.length; sIdx++) {
+
+    var shCf = sheets[sIdx];
+
+    var tCf = Date.now();
+
+    var rules = [];
+
+    try { rules = shCf.getConditionalFormatRules(); } catch (eCf) { console.log('CF ERR [' + shCf.getName() + ']: ' + eCf); }
+
+    var cfCount = rules ? rules.length : 0;
+
+    if (cfCount > 0) {
+
+      console.log('CF [' + shCf.getName() + '] count=' + cfCount + ' (' + (Date.now() - tCf) + 'ms)');
+
+      var limit = Math.min(cfCount, 10);
+
+      for (var ri = 0; ri < limit; ri++) {
+
+        var rule = rules[ri];
+
+        var bc = rule.getBooleanCondition();
+
+        var rngStr = rule.getRanges().map(function(rg) { return rg.getA1Notation(); }).join(',');
+
+        if (bc) {
+
+          var cType = String(bc.getCriteriaType());
+
+          var cVals = bc.getCriteriaValues();
+
+          var valStr = cVals && cVals.length ? String(cVals[0]) : '';
+
+          console.log('  CF #' + (ri + 1) + ' ' + cType + ' [' + rngStr + '] => ' + valStr);
+
+        }
+
+      }
+
+    }
+
+  }
+
+  var heavyRe = /\b(IMPORTRANGE|IMPORTXML|IMPORTHTML|IMPORTDATA|GOOGLEFINANCE|INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|QUERY|FILTER|COUNTIFS|COUNTIF|VLOOKUP|HLOOKUP|XLOOKUP|SUMIFS|SUMIF|ARRAYFORMULA|INDEX|MATCH)\s*\(/gi;
+
+  for (sIdx = 0; sIdx < sheets.length; sIdx++) {
+
+    if (Date.now() - tStart > 150000) {
+
+      console.log('AUDIT TIME BUDGET REACHED at tab #' + (sIdx + 1));
+
+      break;
+
+    }
+
+    var shF = sheets[sIdx];
+
+    var lR = shF.getLastRow();
+
+    var lC = shF.getLastColumn();
+
+    if (lR < 1 || lC < 1) continue;
+
+    var tTab = Date.now();
+
+    var formulaCells = 0;
+
+    var fnCounts = {};
+
+    var samples = [];
+
+    var sampleSeen = {};
+
+    try {
+
+      var step = 5000;
+
+      for (var r0 = 1; r0 <= lR; r0 += step) {
+
+        var take = Math.min(step, lR - r0 + 1);
+
+        var fGrid = shF.getRange(r0, 1, take, lC).getFormulas();
+
+        for (var r = 0; r < fGrid.length; r++) {
+
+          var fRow = fGrid[r];
+
+          for (var c = 0; c < fRow.length; c++) {
+
+            var fStr = fRow[c];
+
+            if (!fStr) continue;
+
+            formulaCells++;
+
+            heavyRe.lastIndex = 0;
+
+            var m;
+
+            var hitHeavy = false;
+
+            while ((m = heavyRe.exec(fStr)) !== null) {
+
+              var fnName = String(m[1]).toUpperCase();
+
+              fnCounts[fnName] = (fnCounts[fnName] || 0) + 1;
+
+              hitHeavy = true;
+
+            }
+
+            if (hitHeavy && samples.length < 6) {
+
+              var normF = fStr.replace(/\d+/g, 'N').slice(0, 120);
+
+              if (!sampleSeen[normF]) {
+
+                sampleSeen[normF] = true;
+
+                samples.push('R' + (r0 + r) + 'C' + (c + 1) + ': ' + fStr.slice(0, 160));
+
+              }
+
+            }
+
+          }
+
+        }
+
+      }
+
+      if (formulaCells > 0) {
+
+        console.log('FORMULAS [' + shF.getName() + '] cells=' + formulaCells + ' scan=' + (Date.now() - tTab) + 'ms funcs=' + JSON.stringify(fnCounts));
+
+        for (var si = 0; si < samples.length; si++) {
+
+          console.log('  SAMPLE ' + samples[si]);
+
+        }
+
+      }
+
+    } catch (eScan) {
+
+      console.log('FORMULAS [' + shF.getName() + '] ERR: ' + eScan);
+
+    }
+
+  }
+
+  console.log('AUDIT COMPLETE total=' + (Date.now() - tStart) + 'ms');
 
 }
