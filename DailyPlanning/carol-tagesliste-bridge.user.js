@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Carol Tagesliste Herausgegeben Bridge
 // @namespace    http://tampermonkey.net/
-// @version      1.7
+// @version      1.8
 // @description  Carol Herausgegeben Automatisierung // Tagesliste (Not ordered bleibt unverändert)
 // @author       ARASAKA
 // @match        *://carol.autohero.com/*
@@ -500,7 +500,7 @@
                     <div class="dpl-tl-step" id="dpl-tl-step-txt">${currentStepText || 'Bereit für Stock-IDs vom HUD'}</div>
                 </div>
                 <div class="dpl-tl-foot">
-                    <span>Carol Bridge v1.7 · [ESC] Stop</span>
+                    <span>Carol Bridge v1.8 · [ESC] Stop</span>
                     <span>By Arasaka</span>
                 </div>
             `;
@@ -1200,6 +1200,12 @@
         } finally {
             if (!isNavigating) {
                 workerBusy = false;
+                if (!abortFlag && !authPauseReason()) {
+                    const remQ = readJson(KEY_QUEUE, []);
+                    if (Array.isArray(remQ) && remQ.length > 0) {
+                        setTimeout(checkAndRunQueue, 0);
+                    }
+                }
             }
         }
     }
